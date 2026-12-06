@@ -1,12 +1,19 @@
 import React, { useState } from 'react';
-import { ConnectedBot, toggleBotPause, updateBotRole } from '../api/client';
+import {
+  botFrameUrl,
+  ConnectedBot,
+  disconnectBot,
+  toggleBotPause,
+  updateBotRole,
+} from '../api/client';
 
 interface Props {
   bots: ConnectedBot[];
   onRefresh: () => void;
+  onOpenKvm?: (botName: string) => void;
 }
 
-export const BotSquadPanel: React.FC<Props> = ({ bots, onRefresh }) => {
+export const BotSquadPanel: React.FC<Props> = ({ bots, onRefresh, onOpenKvm }) => {
   const [expandedBot, setExpandedBot] = useState<string | null>(null);
 
   const handleWeightChange = async (bot: ConnectedBot, domain: string, val: number) => {
@@ -27,18 +34,36 @@ export const BotSquadPanel: React.FC<Props> = ({ bots, onRefresh }) => {
 
       {bots.length === 0 ? (
         <p style={{ color: 'var(--muted)', margin: 0, fontSize: '0.88rem' }}>
-          No bots connected yet. Launch <code>myriad bot spawn</code> or attach the Java <code>mod/</code> to connect bots to <code>:9400</code>.
+          No bots connected yet. Launch <code>myriad bot spawn</code>, open the Worlds/LAN Hub, or attach the Fabric mod to connect to <code>:9400</code>.
         </p>
       ) : (
         bots.map((bot) => (
           <div className="bot-card" key={bot.bot_id}>
-            <div className="row" style={{ justifyContent: 'space-between' }}>
-              <div className="row">
-                <strong>{bot.bot_name}</strong>
-                <span className="pill">{bot.role.preset_name}</span>
-                <span className="pill">{bot.body_kind} ({bot.mc_version})</span>
+            <div className="row" style={{ justifyContent: 'space-between', alignItems: 'flex-start' }}>
+              <div className="row" style={{ flex: 1 }}>
+                <img
+                  src={botFrameUrl(bot.bot_name)}
+                  alt={`${bot.bot_name} mini POV`}
+                  className="mini-pov"
+                />
+                <div style={{ display: 'flex', flexDirection: 'column', gap: 4 }}>
+                  <div className="row">
+                    <strong>{bot.bot_name}</strong>
+                    <span className="pill">{bot.role.preset_name}</span>
+                    <span className="pill">{bot.body_kind} ({bot.mc_version})</span>
+                  </div>
+                  <div style={{ fontSize: '0.8rem', color: 'var(--muted)' }}>
+                    Task: <strong style={{ color: 'var(--text)' }}>{bot.active_task ?? 'Idle (ready for contracts)'}</strong>
+                  </div>
+                </div>
               </div>
+
               <div className="row">
+                {onOpenKvm && (
+                  <button className="primary" onClick={() => onOpenKvm(bot.bot_name)}>
+                    Live KVM
+                  </button>
+                )}
                 <button
                   className="secondary"
                   onClick={() => setExpandedBot(expandedBot === bot.bot_id ? null : bot.bot_id)}
@@ -54,13 +79,20 @@ export const BotSquadPanel: React.FC<Props> = ({ bots, onRefresh }) => {
                 >
                   {bot.paused ? 'Resume' : 'Pause'}
                 </button>
+                <button
+                  className="secondary"
+                  onClick={async () => {
+                    await disconnectBot(bot.bot_name);
+                    onRefresh();
+                  }}
+                >
+                  Disconnect
+                </button>
               </div>
             </div>
 
-            <div className="row" style={{ fontSize: '0.82rem', color: 'var(--muted)', justifyContent: 'space-between' }}>
-              <span>
-                Task: <strong style={{ color: 'var(--text)' }}>{bot.active_task ?? 'Idle (ready for contracts)'}</strong>
-              </span>
+            <div className="row" style={{ fontSize: '0.8rem', color: 'var(--muted)', justifyContent: 'space-between' }}>
+              <span>Dimension: {bot.dimension}</span>
               <span>
                 XYZ: {bot.pos.x.toFixed(1)}, {bot.pos.y.toFixed(1)}, {bot.pos.z.toFixed(1)} | HP {bot.health.toFixed(0)}/20
               </span>
@@ -91,7 +123,7 @@ export const BotSquadPanel: React.FC<Props> = ({ bots, onRefresh }) => {
                   ))}
                 </div>
                 <div style={{ fontSize: '0.8rem', color: 'var(--muted)', marginTop: 8 }}>
-                  Inventory & Nested Shulkers ({bot.slots.length} stacks):
+                  Inventory &amp; Nested Shulkers ({bot.slots.length} stacks):
                 </div>
                 <div className="row" style={{ marginTop: 4 }}>
                   {bot.slots.length === 0 ? (

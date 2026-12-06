@@ -156,6 +156,25 @@ fn all_message_variants_round_trip() {
                 max: BlockPos::new(20, 90, 20),
             }],
         },
+        WireMessage::UniversalCommand {
+            action_id: 901,
+            action_kind: "gui.click_xy".into(),
+            payload_json: "{\"x\":120,\"y\":80,\"button\":0}".into(),
+        },
+        WireMessage::UniversalState {
+            bot_id: "client-1".into(),
+            action_id: 901,
+            state_kind: "gui".into(),
+            payload_json: "{\"open\":true,\"title\":\"Singleplayer\"}".into(),
+        },
+        WireMessage::VideoFrame {
+            bot_id: "client-1".into(),
+            width: 480,
+            height: 270,
+            mime: "image/jpeg".into(),
+            timestamp_ms: 1733470001234,
+            frame_bytes: vec![0xFF, 0xD8, 0xFF, 0xD9],
+        },
     ]);
 
     for msg in all {

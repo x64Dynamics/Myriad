@@ -24,6 +24,9 @@ pub mod opcode {
     pub const CONTAINER_CLICK_BATCH: u16 = 0x0013;
     pub const SEND_CHAT_OUT: u16 = 0x0014;
     pub const HUD_OVERLAY_UPDATE: u16 = 0x0015;
+    pub const UNIVERSAL_COMMAND: u16 = 0x0016;
+    pub const UNIVERSAL_STATE: u16 = 0x0017;
+    pub const VIDEO_FRAME: u16 = 0x0018;
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -148,6 +151,25 @@ pub enum WireMessage {
         active_path: Vec<BlockPos>,
         zones: Vec<HudZoneWire>,
     },
+    UniversalCommand {
+        action_id: u64,
+        action_kind: String,
+        payload_json: String,
+    },
+    UniversalState {
+        bot_id: String,
+        action_id: u64,
+        state_kind: String,
+        payload_json: String,
+    },
+    VideoFrame {
+        bot_id: String,
+        width: u16,
+        height: u16,
+        mime: String,
+        timestamp_ms: u64,
+        frame_bytes: Vec<u8>,
+    },
 }
 
 impl WireMessage {
@@ -174,6 +196,9 @@ impl WireMessage {
             Self::ContainerClickBatch { .. } => opcode::CONTAINER_CLICK_BATCH,
             Self::SendChatOut { .. } => opcode::SEND_CHAT_OUT,
             Self::HudOverlayUpdate { .. } => opcode::HUD_OVERLAY_UPDATE,
+            Self::UniversalCommand { .. } => opcode::UNIVERSAL_COMMAND,
+            Self::UniversalState { .. } => opcode::UNIVERSAL_STATE,
+            Self::VideoFrame { .. } => opcode::VIDEO_FRAME,
         }
     }
 
@@ -458,6 +483,41 @@ impl WireMessage {
                     z.write(&mut w);
                 }
             }
+            Self::UniversalCommand {
+                action_id,
+                action_kind,
+                payload_json,
+            } => {
+                w.write_u64(*action_id);
+                w.write_string(action_kind);
+                w.write_string(payload_json);
+            }
+            Self::UniversalState {
+                bot_id,
+                action_id,
+                state_kind,
+                payload_json,
+            } => {
+                w.write_string(bot_id);
+                w.write_u64(*action_id);
+                w.write_string(state_kind);
+                w.write_string(payload_json);
+            }
+            Self::VideoFrame {
+                bot_id,
+                width,
+                height,
+                mime,
+                timestamp_ms,
+                frame_bytes,
+            } => {
+                w.write_string(bot_id);
+                w.write_u16(*width);
+                w.write_u16(*height);
+                w.write_string(mime);
+                w.write_u64(*timestamp_ms);
+                w.write_bytes(frame_bytes);
+            }
         }
         w.into_bytes()
     }
@@ -736,6 +796,25 @@ impl WireMessage {
                     zones,
                 })
             }
+            opcode::UNIVERSAL_COMMAND => Ok(Self::UniversalCommand {
+                action_id: r.read_u64()?,
+                action_kind: r.read_string()?,
+                payload_json: r.read_string()?,
+            }),
+            opcode::UNIVERSAL_STATE => Ok(Self::UniversalState {
+                bot_id: r.read_string()?,
+                action_id: r.read_u64()?,
+                state_kind: r.read_string()?,
+                payload_json: r.read_string()?,
+            }),
+            opcode::VIDEO_FRAME => Ok(Self::VideoFrame {
+                bot_id: r.read_string()?,
+                width: r.read_u16()?,
+                height: r.read_u16()?,
+                mime: r.read_string()?,
+                timestamp_ms: r.read_u64()?,
+                frame_bytes: r.read_bytes()?,
+            }),
             other => Err(WireCodecError::UnknownOpcode(other)),
         }
     }

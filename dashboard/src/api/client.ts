@@ -81,6 +81,66 @@ export interface StockRule {
   is_player_kit: boolean;
 }
 
+export interface LanWorldEntry {
+  motd: string;
+  address: string;
+  port: number;
+  discovered_at_ms: number;
+}
+
+export interface GuiWidgetInfo {
+  index: number;
+  class: string;
+  text: string;
+  x: number;
+  y: number;
+  width: number;
+  height: number;
+  active: boolean;
+  visible: boolean;
+  focused?: boolean;
+  value?: string;
+}
+
+export interface GuiSlotInfo {
+  index: number;
+  x?: number;
+  y?: number;
+  item: string;
+  count: number;
+}
+
+export interface UniversalBotState {
+  gui: {
+    screen_open?: boolean;
+    screen_class?: string;
+    screen_title?: string;
+    screen_width?: number;
+    screen_height?: number;
+    container_id?: number;
+    panel_left?: number;
+    panel_top?: number;
+    widgets?: GuiWidgetInfo[];
+    slots?: GuiSlotInfo[];
+  };
+  settings: Record<string, unknown>;
+  session: Record<string, unknown>;
+  worlds: {
+    worlds?: {
+      id: string;
+      name: string;
+      game_mode: string;
+      hardcore: boolean;
+      last_played: number;
+    }[];
+  };
+  lan_worlds: {
+    servers?: { motd: string; address: string }[];
+  };
+  last_result: Record<string, unknown>;
+  updated_at_ms: number;
+}
+
 export interface RankedStrategy {
   strategy: {
     id: string;
@@ -108,6 +168,12 @@ export interface DashboardSnapshot {
   recipe_count: number;
   loaded_sections: number;
   autonomy_profile: string;
+  lan_worlds?: LanWorldEntry[];
+}
+
+export function botFrameUrl(botName: string, tick?: number): string {
+  const base = `/api/bots/${encodeURIComponent(botName)}/frame`;
+  return tick !== undefined ? `${base}?t=${tick}` : base;
 }
 
 export async function fetchStatus(): Promise<DashboardSnapshot> {
@@ -122,6 +188,54 @@ export async function sendCommand(text: string): Promise<unknown> {
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify({ sender: 'DashboardPlayer', text }),
   });
+  return res.json();
+}
+
+export async function sendBotAction(
+  botName: string,
+  actionKind: string,
+  payload: Record<string, unknown> = {},
+  waitMs = 2500,
+): Promise<Record<string, unknown>> {
+  const res = await fetch(`/api/bots/${encodeURIComponent(botName)}/action`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ action_kind: actionKind, payload, wait_ms: waitMs }),
+  });
+  return res.json();
+}
+
+export async function fetchBotState(botName: string): Promise<UniversalBotState> {
+  const res = await fetch(`/api/bots/${encodeURIComponent(botName)}/state`);
+  if (!res.ok) throw new Error(`HTTP ${res.status}`);
+  return res.json();
+}
+
+export async function spawnProtocolBot(req: {
+  bot_name: string;
+  role?: string;
+  mc_addr: string;
+  mc_version?: string;
+  access_token?: string;
+}): Promise<Record<string, unknown>> {
+  const res = await fetch('/api/bots/spawn-protocol', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(req),
+  });
+  return res.json();
+}
+
+export async function disconnectBot(botName: string): Promise<Record<string, unknown>> {
+  const res = await fetch(`/api/bots/${encodeURIComponent(botName)}/disconnect`, {
+    method: 'POST',
+  });
+  return res.json();
+}
+
+export async function fetchLanWorlds(): Promise<LanWorldEntry[]> {
+  const res = await fetch('/api/lan/worlds');
+  if (!res.ok) return [];
   return res.json();
 }
 

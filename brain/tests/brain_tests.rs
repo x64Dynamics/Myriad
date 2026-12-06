@@ -664,6 +664,137 @@ async fn idle_autopilot_telegram_mock_and_wire_server_round_trip() {
     tg_task.await.unwrap();
 }
 
+#[tokio::test]
+async fn universal_kvm_video_frame_and_lan_http_endpoints() {
+    let engine = BrainEngine::new_in_memory().unwrap();
+    engine.seed_demo_world();
+    let (http_addr, _http_h) = myriad_brain::server::run_http_server(engine.clone(), "127.0.0.1:0", None)
+        .await
+        .unwrap();
+    let base = format!("http://{http_addr}");
+    let http = reqwest::Client::new();
+
+    let (bot_tx, mut bot_rx) = mpsc::unbounded_channel();
+    engine.register_bot(
+        "client-cam-1".into(),
+        "Commander".into(),
+        BodyKind::HeadlessModdedClient,
+        "1.21.1".into(),
+        "fabric".into(),
+        "all_in_one".into(),
+        bot_tx,
+    );
+
+    // 1. Before any VideoFrame arrives, /frame falls back to synthetic voxel SVG POV
+    let svg_resp = http.get(format!("{base}/api/bots/Commander/frame")).send().await.unwrap();
+    assert_eq!(svg_resp.status(), 200);
+    let svg_ct = svg_resp
+        .headers()
+        .get("content-type")
+        .unwrap()
+        .to_str()
+        .unwrap()
+        .to_string();
+    assert!(svg_ct.contains("image/svg+xml"), "unexpected content-type: {svg_ct}");
+    let svg_text = svg_resp.text().await.unwrap();
+    assert!(svg_text.contains("<svg") && svg_text.contains("Commander"));
+
+    // 2. When a binary VideoFrame arrives, /frame returns exact image/jpeg bytes
+    let fake_jpeg = vec![0xFFu8, 0xD8, 0xFF, 0xE0, 0x00, 0x10, 0xFF, 0xD9];
+    engine.handle_wire_message(
+        "Commander",
+        myriad_wire::WireMessage::VideoFrame {
+            bot_id: "client-cam-1".into(),
+            width: 480,
+            height: 270,
+            mime: "image/jpeg".into(),
+            timestamp_ms: 123456,
+            frame_bytes: fake_jpeg.clone(),
+        },
+    );
+    let jpg_resp = http.get(format!("{base}/api/bots/Commander/frame")).send().await.unwrap();
+    assert_eq!(jpg_resp.status(), 200);
+    assert_eq!(jpg_resp.headers().get("content-type").unwrap().to_str().unwrap(), "image/jpeg");
+    assert_eq!(jpg_resp.bytes().await.unwrap().to_vec(), fake_jpeg);
+
+    // 3. UniversalState session with lan_published registers in /api/lan/worlds
+    engine.handle_wire_message(
+        "Commander",
+        myriad_wire::WireMessage::UniversalState {
+            bot_id: "client-cam-1".into(),
+            action_id: 0,
+            state_kind: "session".into(),
+            payload_json: serde_json::json!({
+                "in_world": true,
+                "lan_published": true,
+                "lan_port": 41234,
+                "lan_motd": "Myriad Test LAN"
+            })
+            .to_string(),
+        },
+    );
+    let lan_worlds: Vec<serde_json::Value> = http
+        .get(format!("{base}/api/lan/worlds"))
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert!(lan_worlds
+        .iter()
+        .any(|w| w["port"].as_u64() == Some(41234) && w["motd"].as_str() == Some("Myriad Test LAN")));
+
+    // 4. POST /api/bots/Commander/action awaits UniversalState action_id response
+    let engine_bg = engine.clone();
+    tokio::spawn(async move {
+        if let Some(myriad_wire::WireMessage::UniversalCommand { action_id, action_kind, .. }) =
+            bot_rx.recv().await
+        {
+            assert_eq!(action_kind, "gui.inspect");
+            engine_bg.handle_wire_message(
+                "Commander",
+                myriad_wire::WireMessage::UniversalState {
+                    bot_id: "client-cam-1".into(),
+                    action_id,
+                    state_kind: "gui".into(),
+                    payload_json: serde_json::json!({
+                        "screen_class": "TitleScreen",
+                        "widgets": [{ "index": 0, "text": "Singleplayer" }]
+                    })
+                    .to_string(),
+                },
+            );
+        }
+    });
+
+    let action_res: serde_json::Value = http
+        .post(format!("{base}/api/bots/Commander/action"))
+        .json(&serde_json::json!({
+            "action_kind": "gui.inspect",
+            "payload": {},
+            "wait_ms": 2000
+        }))
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert_eq!(action_res["screen_class"], "TitleScreen");
+
+    let state_res: serde_json::Value = http
+        .get(format!("{base}/api/bots/Commander/state"))
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert_eq!(state_res["gui"]["screen_class"], "TitleScreen");
+    assert_eq!(state_res["session"]["lan_port"], 41234);
+}
+
 fn build_test_gzip_sponge_schem() -> Vec<u8> {
     // 3x2x1 schematic:
     // y=0: stone, stone, air

@@ -14,8 +14,10 @@ use crate::modpack::strategy::{ModpackStateSnapshot, RankedStrategy, StrategyEva
 use crate::nlu::{IntentKind, OfflineNlu, ParsedIntent};
 use crate::roles::{BotRoleProfile, SkillDomain};
 use crate::safety::SafetyConfig;
+use crate::spawner::BotSpawner;
 use dashmap::DashMap;
 use myriad_nav::{plan_path, GoalBlock, GoalNear, NavCapabilities, NavPlanConfig, ProtectedZone, VoxelWorldCache};
+use myriad_protocol_body::LanWorldEntry;
 use myriad_wire::{
     BlockPos, BodyKind, HudZoneWire, ItemStackWire, QuestEntryWire, Vec3d, WaypointNode,
     WireMessage,
@@ -26,7 +28,7 @@ use std::path::PathBuf;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Arc;
 use std::time::{SystemTime, UNIX_EPOCH};
-use tokio::sync::{broadcast, mpsc};
+use tokio::sync::{broadcast, mpsc, oneshot};
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct ConnectedBotState {
@@ -50,6 +52,26 @@ pub struct ConnectedBotState {
     pub active_waypoints: Vec<WaypointNode>,
 }
 
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct UniversalBotStateSnapshot {
+    pub gui: serde_json::Value,
+    pub settings: serde_json::Value,
+    pub session: serde_json::Value,
+    pub worlds: serde_json::Value,
+    pub lan_worlds: serde_json::Value,
+    pub last_result: serde_json::Value,
+    pub updated_at_ms: u64,
+}
+
+#[derive(Debug, Clone)]
+pub struct CachedVideoFrame {
+    pub width: u16,
+    pub height: u16,
+    pub mime: String,
+    pub timestamp_ms: u64,
+    pub bytes: Vec<u8>,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct ChatFeedEntry {
     pub id: u64,
@@ -70,6 +92,7 @@ pub struct DashboardSnapshot {
     pub recipe_count: usize,
     pub loaded_sections: usize,
     pub autonomy_profile: String,
+    pub lan_worlds: Vec<LanWorldEntry>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -91,6 +114,11 @@ pub struct BrainEngine {
     pub safety: RwLock<SafetyConfig>,
     pub bots: DashMap<String, ConnectedBotState>,
     pub bot_senders: DashMap<String, mpsc::UnboundedSender<WireMessage>>,
+    pub universal_states: DashMap<String, UniversalBotStateSnapshot>,
+    pub video_frames: DashMap<String, CachedVideoFrame>,
+    pub pending_acks: DashMap<u64, oneshot::Sender<serde_json::Value>>,
+    pub spawner: Arc<BotSpawner>,
+    pub wire_addr_advertised: RwLock<String>,
     pub contracts: RwLock<Vec<Contract>>,
     pub chat_feed: RwLock<Vec<ChatFeedEntry>>,
     pub sync_root: PathBuf,
@@ -123,6 +151,11 @@ impl BrainEngine {
             safety: RwLock::new(SafetyConfig::default()),
             bots: DashMap::new(),
             bot_senders: DashMap::new(),
+            universal_states: DashMap::new(),
+            video_frames: DashMap::new(),
+            pending_acks: DashMap::new(),
+            spawner: Arc::new(BotSpawner::default()),
+            wire_addr_advertised: RwLock::new("127.0.0.1:9400".to_string()),
             contracts: RwLock::new(Vec::new()),
             chat_feed: RwLock::new(Vec::new()),
             sync_root,
@@ -149,6 +182,10 @@ impl BrainEngine {
 
     pub fn set_llm_sidecar(&self, url: Option<String>) {
         *self.llm_sidecar.write() = url.map(LlmSidecarClient::new);
+    }
+
+    pub fn set_wire_addr(&self, addr: &str) {
+        *self.wire_addr_advertised.write() = addr.to_string();
     }
 
     pub fn now_ms() -> u64 {
@@ -459,7 +496,14 @@ impl BrainEngine {
                     "alert",
                 );
             }
-            WireMessage::ActionAck { success, .. } => {
+            WireMessage::ActionAck { action_id, success, reason } => {
+                if let Some((_, ack_tx)) = self.pending_acks.remove(&action_id) {
+                    let _ = ack_tx.send(serde_json::json!({
+                        "action_id": action_id,
+                        "success": success,
+                        "reason": reason,
+                    }));
+                }
                 if success {
                     if let Some(mut bot) = self.bots.get_mut(bot_name) {
                         bot.active_task = None;
@@ -496,6 +540,102 @@ impl BrainEngine {
                     }
                     let _ = self.events_tx.send("contracts".to_string());
                 }
+            }
+            WireMessage::UniversalState {
+                bot_id: _,
+                action_id,
+                state_kind,
+                payload_json,
+            } => {
+                let parsed: serde_json::Value = serde_json::from_str(&payload_json)
+                    .unwrap_or_else(|_| serde_json::json!({ "raw": payload_json }));
+                let now = Self::now_ms();
+                {
+                    let mut entry = self.universal_states.entry(bot_name.to_string()).or_default();
+                    match state_kind.as_str() {
+                        "gui" => entry.gui = parsed.clone(),
+                        "settings" => entry.settings = parsed.clone(),
+                        "session" => {
+                            entry.session = parsed.clone();
+                            if let Some(port) = parsed
+                                .get("lan_port")
+                                .or_else(|| parsed.get("port"))
+                                .and_then(|v| v.as_u64())
+                            {
+                                if port > 0 && parsed.get("lan_published").and_then(|v| v.as_bool()).unwrap_or(false) {
+                                    let motd = parsed
+                                        .get("lan_motd")
+                                        .and_then(|v| v.as_str())
+                                        .unwrap_or("Local Myriad LAN")
+                                        .to_string();
+                                    self.spawner.record_lan_world(LanWorldEntry {
+                                        motd,
+                                        address: format!("127.0.0.1:{}", port),
+                                        port: port as u16,
+                                        discovered_at_ms: now,
+                                    });
+                                }
+                            }
+                        }
+                        "worlds" => entry.worlds = parsed.clone(),
+                        "lan" | "lan_worlds" => {
+                            entry.lan_worlds = parsed.clone();
+                            let arr_opt = parsed
+                                .as_array()
+                                .or_else(|| parsed.get("servers").and_then(|v| v.as_array()));
+                            if let Some(servers) = arr_opt {
+                                for s in servers {
+                                    if let Some(addr) = s.get("address").and_then(|v| v.as_str()) {
+                                        let motd = s.get("motd").and_then(|v| v.as_str()).unwrap_or(addr);
+                                        let parsed_port = s
+                                            .get("port")
+                                            .and_then(|v| v.as_u64())
+                                            .map(|p| p as u16)
+                                            .or_else(|| addr.rsplit_once(':').and_then(|(_, p)| p.parse::<u16>().ok()))
+                                            .unwrap_or(25565);
+                                        self.spawner.record_lan_world(LanWorldEntry {
+                                            motd: motd.to_string(),
+                                            address: addr.to_string(),
+                                            port: parsed_port,
+                                            discovered_at_ms: now,
+                                        });
+                                    }
+                                }
+                            }
+                        }
+                        _ => entry.last_result = parsed.clone(),
+                    }
+                    if action_id != 0 && !matches!(state_kind.as_str(), "gui" | "settings" | "session" | "worlds" | "lan" | "lan_worlds") {
+                        entry.last_result = parsed.clone();
+                    }
+                    entry.updated_at_ms = now;
+                }
+                if action_id != 0 {
+                    if let Some((_, ack_tx)) = self.pending_acks.remove(&action_id) {
+                        let _ = ack_tx.send(parsed);
+                    }
+                }
+                let _ = self.events_tx.send(format!("universal:{}", bot_name));
+            }
+            WireMessage::VideoFrame {
+                bot_id: _,
+                width,
+                height,
+                mime,
+                timestamp_ms,
+                frame_bytes,
+            } => {
+                self.video_frames.insert(
+                    bot_name.to_string(),
+                    CachedVideoFrame {
+                        width,
+                        height,
+                        mime,
+                        timestamp_ms,
+                        bytes: frame_bytes,
+                    },
+                );
+                let _ = self.events_tx.send(format!("frame:{}", bot_name));
             }
             WireMessage::Heartbeat { timestamp_ms } => {
                 return Some(vec![WireMessage::HeartbeatAck { timestamp_ms }]);
@@ -649,7 +789,9 @@ impl BrainEngine {
             .bots
             .iter()
             .filter(|b| {
-                b.body_kind != BodyKind::HumanClient && self.bot_senders.contains_key(&b.bot_name)
+                b.body_kind != BodyKind::HumanClient
+                    && b.body_kind != BodyKind::ServerPlugin
+                    && self.bot_senders.contains_key(&b.bot_name)
             })
             .map(|b| BotBidSnapshot {
                 bot_id: b.bot_id.clone(),
@@ -782,6 +924,72 @@ impl BrainEngine {
         }
     }
 
+    pub fn resolve_bot_name(&self, name_or_id: &str) -> Option<String> {
+        if self.bot_senders.contains_key(name_or_id) || self.bots.contains_key(name_or_id) {
+            return Some(name_or_id.to_string());
+        }
+        self.bots
+            .iter()
+            .find(|b| b.bot_id == name_or_id || b.bot_name.eq_ignore_ascii_case(name_or_id))
+            .map(|b| b.bot_name.clone())
+    }
+
+    pub async fn send_universal_command(
+        &self,
+        bot_name: &str,
+        action_kind: &str,
+        payload: serde_json::Value,
+        wait_ms: u64,
+    ) -> anyhow::Result<serde_json::Value> {
+        let canonical = self
+            .resolve_bot_name(bot_name)
+            .ok_or_else(|| anyhow::anyhow!("Bot '{}' is not connected", bot_name))?;
+        let tx = self
+            .bot_senders
+            .get(&canonical)
+            .ok_or_else(|| anyhow::anyhow!("Bot '{}' has no active wire channel", canonical))?
+            .clone();
+
+        let action_id = self.next_seq();
+        let rx_opt = if wait_ms > 0 {
+            let (ack_tx, ack_rx) = oneshot::channel();
+            self.pending_acks.insert(action_id, ack_tx);
+            Some(ack_rx)
+        } else {
+            None
+        };
+
+        tx.send(WireMessage::UniversalCommand {
+            action_id,
+            action_kind: action_kind.to_string(),
+            payload_json: payload.to_string(),
+        })
+        .map_err(|_| anyhow::anyhow!("Failed sending UniversalCommand to '{}'", canonical))?;
+
+        if let Some(ack_rx) = rx_opt {
+            match tokio::time::timeout(std::time::Duration::from_millis(wait_ms), ack_rx).await {
+                Ok(Ok(val)) => return Ok(val),
+                Ok(Err(_)) | Err(_) => {
+                    self.pending_acks.remove(&action_id);
+                    return Ok(serde_json::json!({
+                        "dispatched": true,
+                        "bot": canonical,
+                        "action_id": action_id,
+                        "action_kind": action_kind,
+                        "timed_out": true
+                    }));
+                }
+            }
+        }
+
+        Ok(serde_json::json!({
+            "dispatched": true,
+            "bot": canonical,
+            "action_id": action_id,
+            "action_kind": action_kind
+        }))
+    }
+
     pub fn snapshot(&self) -> DashboardSnapshot {
         let bots: Vec<ConnectedBotState> = self.bots.iter().map(|b| b.clone()).collect();
         let contracts = self.contracts.read().clone();
@@ -792,6 +1000,7 @@ impl BrainEngine {
         let recipe_count = self.recipes.read().recipe_count();
         let loaded_sections = self.world.section_count();
         let autonomy_profile = self.safety.read().profile.as_str().to_string();
+        let lan_worlds = self.spawner.list_lan_worlds(Self::now_ms());
 
         DashboardSnapshot {
             bots,
@@ -803,6 +1012,7 @@ impl BrainEngine {
             recipe_count,
             loaded_sections,
             autonomy_profile,
+            lan_worlds,
         }
     }
 

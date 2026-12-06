@@ -153,6 +153,7 @@ async fn protocol_bot_connects_to_mock_mc_and_brain_and_moves_to_waypoint() {
         mc_version: "1.21.1".into(),
         brain_addr: brain_addr.to_string(),
         role_preset: "all_in_one".into(),
+        access_token: None,
     });
     let bot_task = tokio::spawn(async move { client.run_until_shutdown(shutdown_rx).await });
 
@@ -166,4 +167,14 @@ async fn protocol_bot_connects_to_mock_mc_and_brain_and_moves_to_waypoint() {
 
     let _ = shutdown_tx.send(true);
     let _ = bot_task.await;
+}
+
+#[test]
+fn lan_announcement_parses_standard_minecraft_format() {
+    let raw = myriad_protocol_body::format_lan_announcement("Kyro - Survival World", 41923);
+    assert_eq!(raw, "[MOTD]Kyro - Survival World[/MOTD][AD]41923[/AD]");
+    let parsed = myriad_protocol_body::parse_lan_announcement(&raw, "192.168.1.44", 12345).unwrap();
+    assert_eq!(parsed.motd, "Kyro - Survival World");
+    assert_eq!(parsed.port, 41923);
+    assert_eq!(parsed.address, "192.168.1.44:41923");
 }

@@ -3,7 +3,35 @@ import React, { act } from 'react';
 import { createRoot } from 'react-dom/client';
 import App from './App';
 import { BidChatConsole } from './components/BidChatConsole';
+import { BotSettingsDeck } from './components/BotSettingsDeck';
+import { LiveStreamStudio } from './components/LiveStreamStudio';
 import { StorageExplorer } from './components/StorageExplorer';
+import { WorldServerLanHub } from './components/WorldServerLanHub';
+
+const SAMPLE_BOT = {
+  bot_id: 'kingo-1',
+  bot_name: 'Kingo',
+  body_kind: 'HeadlessModdedClient',
+  mc_version: '1.21.1',
+  loader: 'fabric',
+  dimension: 'minecraft:overworld',
+  pos: { x: 4.5, y: 64, z: 4.5 },
+  yaw: 0,
+  pitch: 0,
+  health: 20,
+  food: 20,
+  role: {
+    preset_name: 'all_in_one',
+    weights: { Mining: 0.82, Courier: 0.88 },
+    strict_specialist: false,
+    interruptible_threshold: 5,
+    preferred_loadout: [],
+  },
+  active_task: null,
+  paused: false,
+  slots: [],
+  active_waypoints: [],
+};
 
 describe('Myriad Dashboard UI', () => {
   beforeEach(() => {
@@ -12,32 +40,7 @@ describe('Myriad Dashboard UI', () => {
       vi.fn().mockResolvedValue({
         ok: true,
         json: async () => ({
-          bots: [
-            {
-              bot_id: 'kingo-1',
-              bot_name: 'Kingo',
-              body_kind: 'Protocol',
-              mc_version: '1.21.1',
-              loader: 'protocol',
-              dimension: 'minecraft:overworld',
-              pos: { x: 4.5, y: 64, z: 4.5 },
-              yaw: 0,
-              pitch: 0,
-              health: 20,
-              food: 20,
-              role: {
-                preset_name: 'all_in_one',
-                weights: { Mining: 0.82, Courier: 0.88 },
-                strict_specialist: false,
-                interruptible_threshold: 5,
-                preferred_loadout: [],
-              },
-              active_task: null,
-              paused: false,
-              slots: [],
-              active_waypoints: [],
-            },
-          ],
+          bots: [SAMPLE_BOT],
           contracts: [],
           chat: [{ id: 1, sender: 'Kingo', text: "I'm free! On my way.", kind: 'negotiation', timestamp_ms: 1 }],
           zones: [],
@@ -58,6 +61,12 @@ describe('Myriad Dashboard UI', () => {
           recipe_count: 1500,
           loaded_sections: 16,
           autonomy_profile: 'personal_proactive',
+          lan_worlds: [{ motd: 'Local LAN World', address: '127.0.0.1:41234', port: 41234, discovered_at_ms: 1 }],
+          gui: { screen_open: true, screen_class: 'TitleScreen', widgets: [], slots: [] },
+          settings: { fov: 70, renderDistance: 8 },
+          session: { in_world: false, lan_port: 0 },
+          worlds: { worlds: [] },
+          lan_worlds_map: { servers: [] },
         }),
       }),
     );
@@ -72,6 +81,9 @@ describe('Myriad Dashboard UI', () => {
     });
     expect(container.textContent).toContain('MYRIAD');
     expect(container.textContent).toContain('Overview & Squad');
+    expect(container.textContent).toContain('Live Streams & KVM');
+    expect(container.textContent).toContain('Worlds, Servers & LAN');
+    expect(container.textContent).toContain('Settings & Headless');
     expect(container.textContent).toContain('Base Storage');
     root.unmount();
     container.remove();
@@ -107,6 +119,34 @@ describe('Myriad Dashboard UI', () => {
     expect(container.textContent).toContain('Busy mining diamonds');
     expect(container.textContent).toContain('minecraft:iron_ingot');
     expect(container.textContent).toContain('Fetch 32');
+    root.unmount();
+    container.remove();
+  });
+
+  it('renders LiveStreamStudio, WorldServerLanHub, and BotSettingsDeck controls', async () => {
+    const container = document.createElement('div');
+    document.body.appendChild(container);
+    const root = createRoot(container);
+    await act(async () => {
+      root.render(
+        <div>
+          <LiveStreamStudio bots={[SAMPLE_BOT]} selectedBot="Kingo" onSelectBot={() => {}} onRefresh={() => {}} />
+          <WorldServerLanHub
+            bots={[SAMPLE_BOT]}
+            lanWorlds={[{ motd: 'Local LAN World', address: '127.0.0.1:41234', port: 41234, discovered_at_ms: 1 }]}
+            selectedBot="Kingo"
+            onSelectBot={() => {}}
+            onRefresh={() => {}}
+          />
+          <BotSettingsDeck bots={[SAMPLE_BOT]} selectedBot="Kingo" onSelectBot={() => {}} />
+        </div>,
+      );
+    });
+    expect(container.textContent).toContain('Multi-Cam Live Wall');
+    expect(container.textContent).toContain('Live KVM Viewport: Kingo');
+    expect(container.textContent).toContain('Open World to LAN');
+    expect(container.textContent).toContain('Spawn In-World FakePlayer');
+    expect(container.textContent).toContain('Minecraft Client & Bot Settings');
     root.unmount();
     container.remove();
   });

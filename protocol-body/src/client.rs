@@ -1,4 +1,7 @@
-use crate::codec::{frame_mc_packet, read_mc_string, read_mc_varint, write_mc_string, write_mc_varint};
+use crate::codec::{
+    frame_mc_packet, pack_block_pos, read_mc_string, read_mc_varint, unpack_block_pos,
+    write_mc_string, write_mc_varint,
+};
 use crate::container::PacketContainerDriver;
 use crate::kinematics::SmoothLookController;
 use crate::mock_mc_server::read_framed_mc_packet;
@@ -16,7 +19,7 @@ use tokio::io::AsyncWriteExt;
 use tokio::net::TcpStream;
 use tokio::sync::watch;
 
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, Default)]
 pub struct ProtocolBotConfig {
     pub bot_id: String,
     pub bot_name: String,
@@ -24,6 +27,7 @@ pub struct ProtocolBotConfig {
     pub mc_version: String,
     pub brain_addr: String,
     pub role_preset: String,
+    pub access_token: Option<String>,
 }
 
 pub struct ProtocolBotClient {
@@ -197,6 +201,29 @@ impl ProtocolBotClient {
                                 .await;
                         }
                     }
+                } else if pid == schema_mc.s2c_id("block_change") && body.len() >= 9 {
+                    let packed = i64::from_be_bytes(body[0..8].try_into().unwrap());
+                    let bpos = unpack_block_pos(packed, schema_mc.pos_encoding());
+                    let mut off = 8usize;
+                    let state_id = read_mc_varint(&body, &mut off).unwrap_or(0);
+                    let traits = if state_id == 0 {
+                        block_traits::AIR | block_traits::PASSABLE
+                    } else {
+                        block_traits::SOLID
+                    };
+                    let _ = mc_evt_tx
+                        .send(WireMessage::BlockUpdate {
+                            dimension: "minecraft:overworld".into(),
+                            pos: bpos,
+                            block_id: if state_id == 0 {
+                                "minecraft:air".into()
+                            } else {
+                                format!("state:{state_id}")
+                            },
+                            traits,
+                            hardness_millis: if state_id == 0 { 0 } else { 1500 },
+                        })
+                        .await;
                 }
             }
         });
@@ -212,6 +239,24 @@ impl ProtocolBotClient {
 
         let mut tick_iv = tokio::time::interval(std::time::Duration::from_millis(50));
         let mut tick_count: u64 = 0;
+        let mut selected_slot: u8 = 0;
+        let mut manual_move = MoveInput::default();
+        let mut manual_move_until_ms: u64 = 0;
+        let mut proto_settings = serde_json::json!({
+            "fov": 70,
+            "renderDistance": 8,
+            "simulationDistance": 6,
+            "guiScale": 2,
+            "gamma": 0.5,
+            "maxFps": 60,
+            "masterVolume": 0.0,
+            "autoJump": false,
+            "bobView": true,
+            "pauseOnLostFocus": false,
+            "streamEnabled": true,
+            "streamFps": 4,
+            "streamWidth": 480
+        });
 
         loop {
             tokio::select! {
@@ -221,6 +266,9 @@ impl ProtocolBotClient {
                     }
                 }
                 Some(mc_msg) = mc_evt_rx.recv() => {
+                    if let WireMessage::BlockUpdate { pos, traits, .. } = &mc_msg {
+                        grid.set_traits(*pos, *traits);
+                    }
                     let _ = write_async_frame(&mut br_wr, mc_msg.opcode(), &mc_msg.encode_payload()).await;
                 }
                 Some(br_msg) = br_cmd_rx.recv() => {
@@ -237,11 +285,162 @@ impl ProtocolBotClient {
                         WireMessage::ContainerClickBatch { container_id, ops, .. } => {
                             container_drv.enqueue_batch(container_id, ops, now_ms(), &policy);
                         }
-                        WireMessage::MotorCommand { kind, look_yaw, look_pitch, .. } => {
-                            if kind == MotorKind::Stop {
-                                active_waypoints.clear();
-                            } else if kind == MotorKind::SmoothLookAt {
-                                look.step_toward(look_yaw, look_pitch);
+                        WireMessage::MotorCommand { action_id, kind, pos, face, hotbar_slot, look_yaw, look_pitch, .. } => {
+                            match kind {
+                                MotorKind::Stop => {
+                                    active_waypoints.clear();
+                                    manual_move = MoveInput::default();
+                                    manual_move_until_ms = 0;
+                                }
+                                MotorKind::SmoothLookAt => {
+                                    let (nyaw, npitch) = look.step_toward(look_yaw, look_pitch);
+                                    physics.yaw = nyaw;
+                                    physics.pitch = npitch;
+                                }
+                                MotorKind::EquipHotbar => {
+                                    if let Some(s) = hotbar_slot {
+                                        selected_slot = s.min(8);
+                                        let pkt = frame_mc_packet(self.schema.c2s_id("held_item_change"), &(selected_slot as i16).to_be_bytes(), comp_thresh)?;
+                                        let _ = mc_wr.write_all(&pkt).await;
+                                    }
+                                }
+                                MotorKind::DigBlock => {
+                                    if let Some(bpos) = pos {
+                                        let packed = pack_block_pos(bpos, self.schema.pos_encoding());
+                                        let face_id = face.map(|f| f as u8).unwrap_or(1);
+                                        for status in [0i32, 2i32] {
+                                            let mut body = Vec::new();
+                                            write_mc_varint(&mut body, status);
+                                            body.extend_from_slice(&packed.to_be_bytes());
+                                            body.push(face_id);
+                                            write_mc_varint(&mut body, action_id as i32);
+                                            let pkt = frame_mc_packet(self.schema.c2s_id("player_digging"), &body, comp_thresh)?;
+                                            let _ = mc_wr.write_all(&pkt).await;
+                                        }
+                                    }
+                                }
+                                MotorKind::PlaceBlockState | MotorKind::InteractBlockFace => {
+                                    if let Some(bpos) = pos {
+                                        let packed = pack_block_pos(bpos, self.schema.pos_encoding());
+                                        let face_id = face.map(|f| f as u8).unwrap_or(1);
+                                        let mut body = Vec::new();
+                                        write_mc_varint(&mut body, 0); // main hand
+                                        body.extend_from_slice(&packed.to_be_bytes());
+                                        write_mc_varint(&mut body, face_id as i32);
+                                        body.extend_from_slice(&0.5f32.to_be_bytes());
+                                        body.extend_from_slice(&0.5f32.to_be_bytes());
+                                        body.extend_from_slice(&0.5f32.to_be_bytes());
+                                        body.push(0); // inside_block
+                                        write_mc_varint(&mut body, action_id as i32);
+                                        let pkt = frame_mc_packet(self.schema.c2s_id("use_item_on"), &body, comp_thresh)?;
+                                        let _ = mc_wr.write_all(&pkt).await;
+                                    }
+                                }
+                                _ => {}
+                            }
+                        }
+                        WireMessage::UniversalCommand { action_id, action_kind, payload_json } => {
+                            let val: serde_json::Value = serde_json::from_str(&payload_json).unwrap_or_default();
+                            let mut should_disconnect = false;
+                            let (state_kind, resp_val) = match action_kind.as_str() {
+                                "input.controls" => {
+                                    let keys = val.get("keys").and_then(|k| k.as_array()).cloned().unwrap_or_default();
+                                    let dur_ms = val.get("durationMs").and_then(|d| d.as_u64()).unwrap_or(450);
+                                    let mut m = MoveInput::default();
+                                    for kv in keys {
+                                        match kv.as_str().unwrap_or("").to_ascii_lowercase().as_str() {
+                                            "forward" | "w" => m.forward = 1.0,
+                                            "back" | "backward" | "s" => m.forward = -1.0,
+                                            "left" | "a" => m.strafe = -1.0,
+                                            "right" | "d" => m.strafe = 1.0,
+                                            "jump" | "space" => m.jump = true,
+                                            "sprint" => m.sprint = true,
+                                            "sneak" | "shift" => m.sneak = true,
+                                            _ => {}
+                                        }
+                                    }
+                                    manual_move = m;
+                                    manual_move_until_ms = now_ms() + dur_ms;
+                                    ("action_result", serde_json::json!({"ok": true, "durationMs": dur_ms}))
+                                }
+                                "input.release_all" => {
+                                    manual_move = MoveInput::default();
+                                    manual_move_until_ms = 0;
+                                    ("action_result", serde_json::json!({"ok": true}))
+                                }
+                                "input.look" => {
+                                    let yaw = val.get("yaw").and_then(|v| v.as_f64()).map(|v| v as f32).unwrap_or(physics.yaw);
+                                    let pitch = val.get("pitch").and_then(|v| v.as_f64()).map(|v| v as f32).unwrap_or(physics.pitch);
+                                    physics.yaw = yaw;
+                                    physics.pitch = pitch.clamp(-90.0, 90.0);
+                                    look = SmoothLookController::new(policy.clone(), physics.yaw, physics.pitch);
+                                    ("action_result", serde_json::json!({"ok": true, "yaw": physics.yaw, "pitch": physics.pitch}))
+                                }
+                                "input.hotbar" => {
+                                    let s = val.get("slot").and_then(|v| v.as_u64()).unwrap_or(0).min(8) as u8;
+                                    selected_slot = s;
+                                    let pkt = frame_mc_packet(self.schema.c2s_id("held_item_change"), &(s as i16).to_be_bytes(), comp_thresh)?;
+                                    let _ = mc_wr.write_all(&pkt).await;
+                                    ("action_result", serde_json::json!({"ok": true, "slot": selected_slot}))
+                                }
+                                "input.command" | "input.chat" => {
+                                    let msg = val.get("text").or_else(|| val.get("command")).and_then(|v| v.as_str()).unwrap_or("");
+                                    let out = if action_kind == "input.command" && !msg.starts_with('/') {
+                                        format!("/{msg}")
+                                    } else {
+                                        msg.to_string()
+                                    };
+                                    let mut body = Vec::new();
+                                    write_mc_string(&mut body, &out);
+                                    let pkt = frame_mc_packet(self.schema.c2s_id("chat_message"), &body, comp_thresh)?;
+                                    let _ = mc_wr.write_all(&pkt).await;
+                                    ("action_result", serde_json::json!({"ok": true, "sent": out}))
+                                }
+                                "settings.get" => ("settings", proto_settings.clone()),
+                                "settings.set" => {
+                                    if let (Some(dst), Some(src)) = (proto_settings.as_object_mut(), val.as_object()) {
+                                        for (k, v) in src {
+                                            dst.insert(k.clone(), v.clone());
+                                        }
+                                    }
+                                    ("settings", proto_settings.clone())
+                                }
+                                "gui.inspect" => (
+                                    "gui",
+                                    serde_json::json!({
+                                        "open": container_drv.open_container_id != 0,
+                                        "title": container_drv.open_title.clone().unwrap_or_else(|| "Protocol Headless View".into()),
+                                        "containerId": container_drv.open_container_id,
+                                        "width": 480,
+                                        "height": 270,
+                                        "elements": [],
+                                        "slots": []
+                                    }),
+                                ),
+                                "session.state" => (
+                                    "session",
+                                    serde_json::json!({
+                                        "inWorld": true,
+                                        "bodyKind": "Protocol",
+                                        "mcAddr": self.config.mc_addr,
+                                        "mcVersion": self.config.mc_version
+                                    }),
+                                ),
+                                "session.disconnect" => {
+                                    should_disconnect = true;
+                                    ("session", serde_json::json!({"disconnected": true, "inWorld": false}))
+                                }
+                                _ => ("action_result", serde_json::json!({"ok": false, "unsupportedOnProtocol": action_kind})),
+                            };
+                            let st = WireMessage::UniversalState {
+                                bot_id: self.config.bot_id.clone(),
+                                action_id,
+                                state_kind: state_kind.to_string(),
+                                payload_json: resp_val.to_string(),
+                            };
+                            let _ = write_async_frame(&mut br_wr, st.opcode(), &st.encode_payload()).await;
+                            if should_disconnect {
+                                break;
                             }
                         }
                         _ => {}
@@ -249,9 +448,12 @@ impl ProtocolBotClient {
                 }
                 _ = tick_iv.tick() => {
                     tick_count += 1;
-                    // Execute waypoint follower
+                    // Execute manual WASD controls or waypoint follower
                     let mut move_in = MoveInput::default();
-                    if let Some(wp) = active_waypoints.front() {
+                    let t_now = now_ms();
+                    if t_now < manual_move_until_ms {
+                        move_in = manual_move.clone();
+                    } else if let Some(wp) = active_waypoints.front() {
                         let target = Vec3d::new(wp.pos.x as f64 + 0.5, wp.pos.y as f64, wp.pos.z as f64 + 0.5);
                         let dx = target.x - physics.pos.x;
                         let dz = target.z - physics.pos.z;
@@ -307,7 +509,7 @@ impl ProtocolBotClient {
                             pitch: physics.pitch,
                             health: physics.health,
                             food: physics.food,
-                            selected_slot: 0,
+                            selected_slot,
                             active_task: None,
                         };
                         let _ = write_async_frame(&mut br_wr, tele.opcode(), &tele.encode_payload()).await;

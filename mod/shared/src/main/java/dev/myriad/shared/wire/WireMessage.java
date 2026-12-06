@@ -21,6 +21,9 @@ public final class WireMessage {
     public static final int OP_CONTAINER_CLICK_BATCH = 0x0013;
     public static final int OP_SEND_CHAT_OUT = 0x0014;
     public static final int OP_HUD_OVERLAY_UPDATE = 0x0015;
+    public static final int OP_UNIVERSAL_COMMAND = 0x0016;
+    public static final int OP_UNIVERSAL_STATE = 0x0017;
+    public static final int OP_VIDEO_FRAME = 0x0018;
 
     private WireMessage() {}
 
@@ -525,6 +528,99 @@ public final class WireMessage {
         }
     }
 
+    public static final class UniversalCommand implements Msg {
+        public final long actionId;
+        public final String actionKind;
+        public final String payloadJson;
+
+        public UniversalCommand(long actionId, String actionKind, String payloadJson) {
+            this.actionId = actionId;
+            this.actionKind = actionKind;
+            this.payloadJson = payloadJson == null ? "{}" : payloadJson;
+        }
+
+        @Override public int opcode() { return OP_UNIVERSAL_COMMAND; }
+
+        @Override
+        public byte[] encodePayload() throws IOException {
+            WireCodec.Writer w = new WireCodec.Writer();
+            w.writeU64(actionId);
+            w.writeString(actionKind);
+            w.writeString(payloadJson);
+            return w.toByteArray();
+        }
+
+        public static UniversalCommand decode(WireCodec.Reader r) throws IOException {
+            return new UniversalCommand(r.readU64(), r.readString(), r.readString());
+        }
+    }
+
+    public static final class UniversalState implements Msg {
+        public final String botId;
+        public final long actionId;
+        public final String stateKind;
+        public final String payloadJson;
+
+        public UniversalState(String botId, long actionId, String stateKind, String payloadJson) {
+            this.botId = botId;
+            this.actionId = actionId;
+            this.stateKind = stateKind;
+            this.payloadJson = payloadJson == null ? "{}" : payloadJson;
+        }
+
+        @Override public int opcode() { return OP_UNIVERSAL_STATE; }
+
+        @Override
+        public byte[] encodePayload() throws IOException {
+            WireCodec.Writer w = new WireCodec.Writer();
+            w.writeString(botId);
+            w.writeU64(actionId);
+            w.writeString(stateKind);
+            w.writeString(payloadJson);
+            return w.toByteArray();
+        }
+
+        public static UniversalState decode(WireCodec.Reader r) throws IOException {
+            return new UniversalState(r.readString(), r.readU64(), r.readString(), r.readString());
+        }
+    }
+
+    public static final class VideoFrame implements Msg {
+        public final String botId;
+        public final int width;
+        public final int height;
+        public final String mime;
+        public final long timestampMs;
+        public final byte[] frameBytes;
+
+        public VideoFrame(String botId, int width, int height, String mime, long timestampMs, byte[] frameBytes) {
+            this.botId = botId;
+            this.width = width;
+            this.height = height;
+            this.mime = mime;
+            this.timestampMs = timestampMs;
+            this.frameBytes = frameBytes == null ? new byte[0] : frameBytes;
+        }
+
+        @Override public int opcode() { return OP_VIDEO_FRAME; }
+
+        @Override
+        public byte[] encodePayload() throws IOException {
+            WireCodec.Writer w = new WireCodec.Writer();
+            w.writeString(botId);
+            w.writeU16(width);
+            w.writeU16(height);
+            w.writeString(mime);
+            w.writeU64(timestampMs);
+            w.writeBytes(frameBytes);
+            return w.toByteArray();
+        }
+
+        public static VideoFrame decode(WireCodec.Reader r) throws IOException {
+            return new VideoFrame(r.readString(), r.readU16(), r.readU16(), r.readString(), r.readU64(), r.readBytes());
+        }
+    }
+
     public static Msg decodeFrame(byte[] fullFrameBytes) throws IOException {
         if (fullFrameBytes.length < 6) {
             throw new IOException("Frame too short");
@@ -549,6 +645,9 @@ public final class WireMessage {
             case OP_CONTAINER_CLICK_BATCH: return ContainerClickBatch.decode(r);
             case OP_SEND_CHAT_OUT: return SendChatOut.decode(r);
             case OP_HUD_OVERLAY_UPDATE: return HudOverlayUpdate.decode(r);
+            case OP_UNIVERSAL_COMMAND: return UniversalCommand.decode(r);
+            case OP_UNIVERSAL_STATE: return UniversalState.decode(r);
+            case OP_VIDEO_FRAME: return VideoFrame.decode(r);
             default: return null;
         }
     }

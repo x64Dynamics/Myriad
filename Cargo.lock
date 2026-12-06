@@ -950,6 +950,7 @@ dependencies = [
  "flate2",
  "futures-util",
  "myriad-nav",
+ "myriad-protocol-body",
  "myriad-sync",
  "myriad-wire",
  "parking_lot",

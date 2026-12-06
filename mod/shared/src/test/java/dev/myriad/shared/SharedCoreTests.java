@@ -221,4 +221,34 @@ public class SharedCoreTests {
         PacedContainerDriver drv = new PacedContainerDriver();
         assertEquals(0, drv.pendingCount());
     }
+
+    @Test
+    public void miniJsonAndUniversalWireMessagesRoundTrip() throws Exception {
+        java.util.Map<String, Object> payload = new java.util.LinkedHashMap<>();
+        payload.put("x", 142.5);
+        payload.put("y", 88);
+        payload.put("button", 0);
+        payload.put("label", "Create New World");
+        String json = dev.myriad.shared.wire.MiniJson.stringify(payload);
+        java.util.Map<String, Object> parsed = dev.myriad.shared.wire.MiniJson.parseObject(json);
+        assertEquals(142.5, dev.myriad.shared.wire.MiniJson.getDouble(parsed, "x", 0.0), 0.01);
+        assertEquals(88, dev.myriad.shared.wire.MiniJson.getInt(parsed, "y", 0));
+        assertEquals("Create New World", dev.myriad.shared.wire.MiniJson.getString(parsed, "label", ""));
+
+        WireMessage.UniversalCommand cmd = new WireMessage.UniversalCommand(77L, "gui.click_xy", json);
+        WireMessage.Msg decCmd = WireMessage.decodeFrame(WireCodec.frameMessage(cmd.opcode(), cmd.encodePayload()));
+        assertTrue(decCmd instanceof WireMessage.UniversalCommand);
+        assertEquals("gui.click_xy", ((WireMessage.UniversalCommand) decCmd).actionKind);
+
+        WireMessage.UniversalState st = new WireMessage.UniversalState("client-1", 77L, "gui", json);
+        WireMessage.Msg decSt = WireMessage.decodeFrame(WireCodec.frameMessage(st.opcode(), st.encodePayload()));
+        assertTrue(decSt instanceof WireMessage.UniversalState);
+        assertEquals("gui", ((WireMessage.UniversalState) decSt).stateKind);
+
+        byte[] jpeg = new byte[] { (byte) 0xFF, (byte) 0xD8, 1, 2, 3 };
+        WireMessage.VideoFrame vf = new WireMessage.VideoFrame("client-1", 480, 270, "image/jpeg", 9999L, jpeg);
+        WireMessage.Msg decVf = WireMessage.decodeFrame(WireCodec.frameMessage(vf.opcode(), vf.encodePayload()));
+        assertTrue(decVf instanceof WireMessage.VideoFrame);
+        assertArrayEquals(jpeg, ((WireMessage.VideoFrame) decVf).frameBytes);
+    }
 }

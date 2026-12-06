@@ -1,20 +1,27 @@
 use crate::domains::redstone::{plan_blueprint_build, Blueprint3D};
-use crate::engine::{BrainEngine, CommandResponse, DashboardSnapshot};
+use crate::engine::{BrainEngine, CommandResponse, DashboardSnapshot, UniversalBotStateSnapshot};
 use crate::memory::{StockRuleRecord, ZoneRecord};
 use crate::modpack::strategy::{RankedStrategy, StrategyEvaluator};
 use crate::roles::BotRoleProfile;
 use anyhow::Result;
+use axum::body::Body;
 use axum::extract::ws::{Message, WebSocket, WebSocketUpgrade};
 use axum::extract::{Path, Query, State};
-use axum::http::StatusCode;
-use axum::response::IntoResponse;
+use axum::http::{header, StatusCode};
+use axum::response::{IntoResponse, Response};
 use axum::routing::{get, post};
 use axum::{Json, Router};
+use futures_util::stream;
 use myriad_nav::ProtectedZone;
-use myriad_sync::{DirectoryMirrorBackend, SyncCoordinator};
+use myriad_protocol_body::LanWorldEntry;
+use myriad_sync::{
+    DirectoryMirrorBackend, GoogleDriveV3Backend, GoogleOAuthConfig, OAuthTokenManager,
+    SyncCoordinator,
+};
 use myriad_wire::codec::{read_async_frame, write_async_frame};
 use myriad_wire::{BlockPos, Vec3d, WireMessage};
 use serde::{Deserialize, Serialize};
+use std::convert::Infallible;
 use std::net::SocketAddr;
 use std::path::PathBuf;
 use std::sync::Arc;
@@ -150,12 +157,46 @@ pub struct SchematicUploadRequest {
     pub origin: BlockPos,
 }
 
+#[derive(Debug, Deserialize)]
+pub struct BotActionRequest {
+    pub action_kind: String,
+    #[serde(default)]
+    pub payload: serde_json::Value,
+    pub wait_ms: Option<u64>,
+}
+
+#[derive(Debug, Deserialize)]
+pub struct SpawnProtocolBotRequest {
+    pub bot_name: String,
+    #[serde(default = "default_proto_role")]
+    pub role: String,
+    pub mc_addr: String,
+    #[serde(default = "default_mc_version")]
+    pub mc_version: String,
+    pub access_token: Option<String>,
+}
+
+fn default_proto_role() -> String {
+    "all_in_one".to_string()
+}
+
+fn default_mc_version() -> String {
+    "1.21.1".to_string()
+}
+
 pub fn build_http_router(engine: Arc<BrainEngine>, dashboard_dist: Option<PathBuf>) -> Router {
     let api = Router::new()
         .route("/api/status", get(get_status))
         .route("/api/command", post(post_command))
+        .route("/api/bots/spawn-protocol", post(post_spawn_protocol_bot))
         .route("/api/bots/{name}/role", post(post_bot_role))
         .route("/api/bots/{name}/control", post(post_bot_control))
+        .route("/api/bots/{name}/action", post(post_bot_action))
+        .route("/api/bots/{name}/state", get(get_bot_state))
+        .route("/api/bots/{name}/frame", get(get_bot_frame))
+        .route("/api/bots/{name}/stream.mjpg", get(get_bot_mjpeg_stream))
+        .route("/api/bots/{name}/disconnect", post(post_disconnect_bot))
+        .route("/api/lan/worlds", get(get_lan_worlds))
         .route("/api/storage", get(get_storage))
         .route("/api/strategies", get(get_strategies))
         .route("/api/stocks", post(post_stock))
@@ -226,6 +267,156 @@ async fn post_bot_control(
     } else {
         StatusCode::NOT_FOUND
     }
+}
+
+async fn post_bot_action(
+    State(engine): State<Arc<BrainEngine>>,
+    Path(name): Path<String>,
+    Json(req): Json<BotActionRequest>,
+) -> Response {
+    let payload = if req.payload.is_null() {
+        serde_json::json!({})
+    } else {
+        req.payload
+    };
+    let wait_ms = req.wait_ms.unwrap_or(2500).min(15000);
+    match engine
+        .send_universal_command(&name, &req.action_kind, payload, wait_ms)
+        .await
+    {
+        Ok(val) => (StatusCode::OK, Json(val)).into_response(),
+        Err(e) => (
+            StatusCode::NOT_FOUND,
+            Json(serde_json::json!({ "error": e.to_string() })),
+        )
+            .into_response(),
+    }
+}
+
+async fn get_bot_state(
+    State(engine): State<Arc<BrainEngine>>,
+    Path(name): Path<String>,
+) -> Json<UniversalBotStateSnapshot> {
+    let canonical = engine.resolve_bot_name(&name).unwrap_or(name);
+    Json(
+        engine
+            .universal_states
+            .get(&canonical)
+            .map(|s| s.clone())
+            .unwrap_or_default(),
+    )
+}
+
+async fn get_bot_frame(
+    State(engine): State<Arc<BrainEngine>>,
+    Path(name): Path<String>,
+) -> Response {
+    let canonical = engine.resolve_bot_name(&name).unwrap_or(name);
+    if let Some(frame) = engine.video_frames.get(&canonical) {
+        return Response::builder()
+            .status(StatusCode::OK)
+            .header(header::CONTENT_TYPE, frame.mime.as_str())
+            .header(header::CACHE_CONTROL, "no-store, max-age=0")
+            .body(Body::from(frame.bytes.clone()))
+            .unwrap_or_else(|_| StatusCode::INTERNAL_SERVER_ERROR.into_response());
+    }
+    if let Some(bot) = engine.bots.get(&canonical) {
+        let svg = crate::viewport::render_synthetic_bot_svg(&bot, &engine.world);
+        return Response::builder()
+            .status(StatusCode::OK)
+            .header(header::CONTENT_TYPE, "image/svg+xml; charset=utf-8")
+            .header(header::CACHE_CONTROL, "no-store, max-age=0")
+            .body(Body::from(svg))
+            .unwrap_or_else(|_| StatusCode::INTERNAL_SERVER_ERROR.into_response());
+    }
+    StatusCode::NOT_FOUND.into_response()
+}
+
+async fn get_bot_mjpeg_stream(
+    State(engine): State<Arc<BrainEngine>>,
+    Path(name): Path<String>,
+) -> Response {
+    let canonical = engine.resolve_bot_name(&name).unwrap_or(name);
+    let body_stream = stream::unfold((engine, canonical, 0u64), |(engine, canonical, mut last_ts)| async move {
+        for _ in 0..120 {
+            let next_part: Option<Vec<u8>> = {
+                if let Some(frame) = engine.video_frames.get(&canonical) {
+                    if frame.timestamp_ms != last_ts || last_ts == 0 {
+                        last_ts = frame.timestamp_ms.max(1);
+                        let mut part = format!(
+                            "--myriadframe\r\nContent-Type: {}\r\nContent-Length: {}\r\n\r\n",
+                            frame.mime,
+                            frame.bytes.len()
+                        )
+                        .into_bytes();
+                        part.extend_from_slice(&frame.bytes);
+                        part.extend_from_slice(b"\r\n");
+                        Some(part)
+                    } else {
+                        None
+                    }
+                } else {
+                    None
+                }
+            };
+            if let Some(part) = next_part {
+                return Some((Ok::<Vec<u8>, Infallible>(part), (engine, canonical, last_ts)));
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(200)).await;
+        }
+        Some((Ok::<Vec<u8>, Infallible>(Vec::new()), (engine, canonical, last_ts)))
+    });
+    Response::builder()
+        .status(StatusCode::OK)
+        .header(header::CONTENT_TYPE, "multipart/x-mixed-replace; boundary=myriadframe")
+        .header(header::CACHE_CONTROL, "no-store, max-age=0")
+        .body(Body::from_stream(body_stream))
+        .unwrap_or_else(|_| StatusCode::INTERNAL_SERVER_ERROR.into_response())
+}
+
+async fn get_lan_worlds(State(engine): State<Arc<BrainEngine>>) -> Json<Vec<LanWorldEntry>> {
+    Json(engine.spawner.list_lan_worlds(BrainEngine::now_ms()))
+}
+
+async fn post_spawn_protocol_bot(
+    State(engine): State<Arc<BrainEngine>>,
+    Json(req): Json<SpawnProtocolBotRequest>,
+) -> Response {
+    let brain_addr = engine.wire_addr_advertised.read().clone();
+    match engine.spawner.spawn_protocol_bot(
+        req.bot_name,
+        req.role,
+        req.mc_addr,
+        req.mc_version,
+        brain_addr,
+        req.access_token,
+    ) {
+        Ok(handle) => (StatusCode::OK, Json(handle)).into_response(),
+        Err(e) => (
+            StatusCode::INTERNAL_SERVER_ERROR,
+            Json(serde_json::json!({ "error": e.to_string() })),
+        )
+            .into_response(),
+    }
+}
+
+async fn post_disconnect_bot(
+    State(engine): State<Arc<BrainEngine>>,
+    Path(name): Path<String>,
+) -> Json<serde_json::Value> {
+    let canonical = engine.resolve_bot_name(&name).unwrap_or(name);
+    let stopped = engine.spawner.stop_bot(&canonical);
+    let _ = engine
+        .send_universal_command(&canonical, "session.disconnect", serde_json::json!({}), 250)
+        .await;
+    engine.unregister_bot(&canonical);
+    engine.bots.remove(&canonical);
+    engine.video_frames.remove(&canonical);
+    Json(serde_json::json!({
+        "ok": true,
+        "bot_name": canonical,
+        "stopped_protocol": stopped,
+    }))
 }
 
 #[derive(Debug, Deserialize)]
@@ -330,6 +521,24 @@ async fn get_map_snapshot(
 async fn post_sync_trigger(
     State(engine): State<Arc<BrainEngine>>,
 ) -> Result<Json<myriad_sync::SyncReport>, StatusCode> {
+    if let Ok(folder_id) = std::env::var("MYRIAD_GDRIVE_FOLDER_ID") {
+        let trimmed = folder_id.trim();
+        if !trimmed.is_empty() {
+            let oauth = GoogleOAuthConfig {
+                client_id: std::env::var("GOOGLE_CLIENT_ID").unwrap_or_default(),
+                client_secret: std::env::var("GOOGLE_CLIENT_SECRET").unwrap_or_default(),
+                refresh_token: std::env::var("GOOGLE_REFRESH_TOKEN").unwrap_or_default(),
+                access_token: std::env::var("GOOGLE_ACCESS_TOKEN").ok(),
+                ..Default::default()
+            };
+            let backend = GoogleDriveV3Backend::new(OAuthTokenManager::new(oauth), trimmed);
+            let report = SyncCoordinator::sync_now(&engine.sync_root, "brain-host", &backend)
+                .await
+                .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
+            return Ok(Json(report));
+        }
+    }
+
     let mirror_dir = engine.sync_root.join("_cloud_mirror");
     let backend = DirectoryMirrorBackend::new(mirror_dir);
     let report = SyncCoordinator::sync_now(&engine.sync_root, "brain-host", &backend)
@@ -360,7 +569,10 @@ async fn handle_ws(mut socket: WebSocket, engine: Arc<BrainEngine>) {
     }
     loop {
         tokio::select! {
-            Ok(_) = rx.recv() => {
+            Ok(ev_tag) = rx.recv() => {
+                if ev_tag.starts_with("frame:") {
+                    continue;
+                }
                 if let Ok(snap) = serde_json::to_string(&engine.snapshot()) {
                     if socket.send(Message::Text(snap.into())).await.is_err() {
                         break;

@@ -32,6 +32,8 @@ enum Commands {
         dashboard_dist: PathBuf,
         #[arg(long)]
         llm_url: Option<String>,
+        #[arg(long)]
+        gdrive_folder_id: Option<String>,
         #[arg(long, default_value_t = false)]
         demo_world: bool,
     },
@@ -63,6 +65,8 @@ enum Commands {
         root: PathBuf,
         #[arg(long, default_value = "data/cloud_mirror")]
         mirror: PathBuf,
+        #[arg(long)]
+        gdrive_folder_id: Option<String>,
         #[arg(long, default_value = "local-node")]
         device_id: String,
     },
@@ -103,14 +107,21 @@ async fn main() -> Result<()> {
             sync_root,
             dashboard_dist,
             llm_url,
+            gdrive_folder_id,
             demo_world,
         } => {
+            if let Some(fid) = gdrive_folder_id {
+                std::env::set_var("MYRIAD_GDRIVE_FOLDER_ID", fid);
+            }
             let engine = BrainEngine::open(&db, sync_root)?;
             engine.set_llm_sidecar(llm_url);
             if demo_world {
                 engine.seed_demo_world();
             }
+            engine.spawner.start_lan_watcher();
+            let _exec_handle = myriad_brain::executor::spawn_executor_loop(engine.clone());
             let (bound_wire, _) = run_wire_server(engine.clone(), &wire_addr).await?;
+            engine.set_wire_addr(&format!("127.0.0.1:{}", bound_wire.port()));
             let (bound_http, _) =
                 run_http_server(engine.clone(), &http_addr, Some(dashboard_dist)).await?;
             tracing::info!("Myriad Brain online — Wire: {} | Dashboard/API: http://{}", bound_wire, bound_http);
@@ -131,6 +142,7 @@ async fn main() -> Result<()> {
                 mc_version,
                 brain_addr,
                 role_preset: role,
+                access_token: None,
             });
             client.run_until_shutdown(rx).await?;
         }
@@ -151,6 +163,7 @@ async fn main() -> Result<()> {
                     mc_version: roster.mc_version.clone(),
                     brain_addr: brain_addr.clone(),
                     role_preset: entry.role,
+                    access_token: None,
                 });
                 let rx_c = rx.clone();
                 handles.push(tokio::spawn(async move { c.run_until_shutdown(rx_c).await }));
@@ -164,11 +177,28 @@ async fn main() -> Result<()> {
         Commands::Sync {
             root,
             mirror,
+            gdrive_folder_id,
             device_id,
         } => {
-            let backend = DirectoryMirrorBackend::new(mirror);
-            let report = SyncCoordinator::sync_now(&root, &device_id, &backend).await?;
-            println!("{}", serde_json::to_string_pretty(&report)?);
+            if let Some(folder_id) = gdrive_folder_id {
+                let oauth = myriad_sync::GoogleOAuthConfig {
+                    client_id: std::env::var("GOOGLE_CLIENT_ID").unwrap_or_default(),
+                    client_secret: std::env::var("GOOGLE_CLIENT_SECRET").unwrap_or_default(),
+                    refresh_token: std::env::var("GOOGLE_REFRESH_TOKEN").unwrap_or_default(),
+                    access_token: std::env::var("GOOGLE_ACCESS_TOKEN").ok(),
+                    ..Default::default()
+                };
+                let backend = myriad_sync::GoogleDriveV3Backend::new(
+                    myriad_sync::OAuthTokenManager::new(oauth),
+                    folder_id,
+                );
+                let report = SyncCoordinator::sync_now(&root, &device_id, &backend).await?;
+                println!("{}", serde_json::to_string_pretty(&report)?);
+            } else {
+                let backend = DirectoryMirrorBackend::new(mirror);
+                let report = SyncCoordinator::sync_now(&root, &device_id, &backend).await?;
+                println!("{}", serde_json::to_string_pretty(&report)?);
+            }
         }
         Commands::Doctor { llm_url } => {
             let mem = myriad_brain::memory::MemoryStore::open_in_memory()?;

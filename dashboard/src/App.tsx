@@ -1,13 +1,16 @@
 import React, { useCallback, useEffect, useState } from 'react';
 import { DashboardSnapshot, fetchStatus } from './api/client';
 import { BidChatConsole } from './components/BidChatConsole';
+import { BotSettingsDeck } from './components/BotSettingsDeck';
 import { BotSquadPanel } from './components/BotSquadPanel';
 import { LiveMap2D } from './components/LiveMap2D';
+import { LiveStreamStudio } from './components/LiveStreamStudio';
 import { StorageExplorer } from './components/StorageExplorer';
 import { StrategyFactoryView } from './components/StrategyFactoryView';
+import { WorldServerLanHub } from './components/WorldServerLanHub';
 import { ZoneAndSyncPanel } from './components/ZoneAndSyncPanel';
 
-type Tab = 'overview' | 'storage' | 'strategies' | 'zones';
+type Tab = 'overview' | 'streams' | 'worlds' | 'settings' | 'storage' | 'strategies' | 'zones';
 
 const EMPTY_SNAPSHOT: DashboardSnapshot = {
   bots: [],
@@ -19,12 +22,14 @@ const EMPTY_SNAPSHOT: DashboardSnapshot = {
   recipe_count: 0,
   loaded_sections: 0,
   autonomy_profile: 'personal_proactive',
+  lan_worlds: [],
 };
 
 export const App: React.FC = () => {
   const [tab, setTab] = useState<Tab>('overview');
   const [snapshot, setSnapshot] = useState<DashboardSnapshot>(EMPTY_SNAPSHOT);
   const [wsConnected, setWsConnected] = useState(false);
+  const [selectedKvmBot, setSelectedKvmBot] = useState<string | null>(null);
 
   const refresh = useCallback(async () => {
     try {
@@ -70,16 +75,25 @@ export const App: React.FC = () => {
 
         <nav className="nav-tabs">
           <button className={`tab-btn ${tab === 'overview' ? 'active' : ''}`} onClick={() => setTab('overview')}>
-            Overview & Squad
+            Overview &amp; Squad
+          </button>
+          <button className={`tab-btn ${tab === 'streams' ? 'active' : ''}`} onClick={() => setTab('streams')}>
+            Live Streams &amp; KVM
+          </button>
+          <button className={`tab-btn ${tab === 'worlds' ? 'active' : ''}`} onClick={() => setTab('worlds')}>
+            Worlds, Servers &amp; LAN
+          </button>
+          <button className={`tab-btn ${tab === 'settings' ? 'active' : ''}`} onClick={() => setTab('settings')}>
+            Settings &amp; Headless
           </button>
           <button className={`tab-btn ${tab === 'storage' ? 'active' : ''}`} onClick={() => setTab('storage')}>
             Base Storage
           </button>
           <button className={`tab-btn ${tab === 'strategies' ? 'active' : ''}`} onClick={() => setTab('strategies')}>
-            Strategies & Stock
+            Strategies &amp; Stock
           </button>
           <button className={`tab-btn ${tab === 'zones' ? 'active' : ''}`} onClick={() => setTab('zones')}>
-            Zones & Sync
+            Zones &amp; Sync
           </button>
         </nav>
       </header>
@@ -90,8 +104,42 @@ export const App: React.FC = () => {
             <LiveMap2D bots={snapshot.bots} zones={snapshot.zones} storage={snapshot.storage} />
             <BidChatConsole chat={snapshot.chat} onCommandSent={refresh} />
           </div>
-          <BotSquadPanel bots={snapshot.bots} onRefresh={refresh} />
+          <BotSquadPanel
+            bots={snapshot.bots}
+            onRefresh={refresh}
+            onOpenKvm={(botName) => {
+              setSelectedKvmBot(botName);
+              setTab('streams');
+            }}
+          />
         </main>
+      )}
+
+      {tab === 'streams' && (
+        <LiveStreamStudio
+          bots={snapshot.bots}
+          selectedBot={selectedKvmBot}
+          onSelectBot={setSelectedKvmBot}
+          onRefresh={refresh}
+        />
+      )}
+
+      {tab === 'worlds' && (
+        <WorldServerLanHub
+          bots={snapshot.bots}
+          lanWorlds={snapshot.lan_worlds ?? []}
+          selectedBot={selectedKvmBot}
+          onSelectBot={setSelectedKvmBot}
+          onRefresh={refresh}
+        />
+      )}
+
+      {tab === 'settings' && (
+        <BotSettingsDeck
+          bots={snapshot.bots}
+          selectedBot={selectedKvmBot}
+          onSelectBot={setSelectedKvmBot}
+        />
       )}
 
       {tab === 'storage' && (
