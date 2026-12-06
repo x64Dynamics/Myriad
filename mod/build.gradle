@@ -1,0 +1,52 @@
+allprojects {
+    group = 'dev.myriad'
+    version = '0.1.0'
+
+    repositories {
+        mavenCentral()
+    }
+}
+
+def leafProjects = subprojects.findAll { it.subprojects.isEmpty() }
+
+configure(leafProjects) {
+    apply plugin: 'java-library'
+
+    java {
+        withSourcesJar()
+    }
+
+    tasks.withType(JavaCompile).configureEach {
+        options.encoding = 'UTF-8'
+        options.release = 8
+        options.compilerArgs += ['-Xlint:-options']
+    }
+
+    test {
+        useJUnitPlatform()
+        testLogging {
+            events 'passed', 'skipped', 'failed'
+        }
+    }
+}
+
+project(':shared') {
+    dependencies {
+        // STRICTLY ZERO production dependencies in mod/shared/!
+        testImplementation 'org.junit.jupiter:junit-jupiter:5.10.2'
+        testRuntimeOnly 'org.junit.platform:junit-platform-launcher'
+    }
+}
+
+configure(leafProjects.findAll { it.path != ':shared' }) {
+    dependencies {
+        implementation project(':shared')
+        testImplementation 'org.junit.jupiter:junit-jupiter:5.10.2'
+        testRuntimeOnly 'org.junit.platform:junit-platform-launcher'
+    }
+}
+
+tasks.register('verifyMod', Exec) {
+    dependsOn leafProjects.collect { it.tasks.named('assemble') }
+    commandLine 'python3', file('build-logic/verify_mod.py').absolutePath, projectDir.absolutePath
+}

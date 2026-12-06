@@ -1,0 +1,11 @@
+[package]
+name = "myriad-nav"
+version.workspace = true
+edition.workspace = true
+
+[dependencies]
+myriad-wire = { path = "../wire" }
+serde.workspace = true
+dashmap.workspace = true
+parking_lot.workspace = true
+thiserror.workspace = true

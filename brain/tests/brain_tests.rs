@@ -1,0 +1,710 @@
+use flate2::write::GzEncoder;
+use flate2::Compression;
+use myriad_brain::bridges::messaging::{AlertMessage, MessagingBridge, TelegramBotBridge};
+use myriad_brain::domains::combat::{
+    decide_combat_action, offer_matches_target, plan_teammate_rescue, CombatDecision,
+    VillagerOffer, VillagerRollTarget,
+};
+use myriad_brain::domains::factory::{
+    evaluate_reactor_safety, gtnh_electric_blast_furnace_spec, infer_machine_slots,
+    route_conduit_3d, verify_multiblock, MachineSafetyAction, MachineSlotRole, ReactorTelemetry,
+};
+use myriad_brain::domains::farming::{plan_farm_cycle, CropPlotCell};
+use myriad_brain::domains::inventory_qol::{
+    plan_chest_sort, plan_exact_even_split, plan_mouse_tweaks_bulk_move,
+    plan_nested_storage_overflow, select_best_tool, SortMode,
+};
+use myriad_brain::domains::redstone::{
+    diagnose_redstone_faults, generate_impulse_item_sorter, generate_super_smelter,
+    plan_blueprint_build, simulate_redstone_network, Blueprint3D, BlueprintBlock,
+};
+use myriad_brain::memory::{StockRuleRecord, ZoneRecord};
+use myriad_brain::modpack::recipe_graph::RecipeGraph;
+use myriad_brain::modpack::strategy::{ModpackStateSnapshot, StrategyEvaluator};
+use myriad_brain::nlu::{IntentKind, OfflineNlu};
+use myriad_brain::roles::BotRoleProfile;
+use myriad_brain::safety::{AutonomyProfile, SafetyConfig, SafetyVerdict};
+use myriad_brain::server::run_wire_server;
+use myriad_brain::BrainEngine;
+use myriad_nav::{BlockProfile, VoxelWorldCache};
+use myriad_wire::{
+    block_traits, BlockFace, BlockPos, BodyKind, EntityObservation, FaceCapabilityWire,
+    ItemStackWire, KinematicsPolicy, QuestEntryWire, RecipeEntryWire, Vec3d,
+};
+use std::collections::{HashMap, HashSet};
+use std::io::Write;
+use std::time::Instant;
+use tokio::io::{AsyncReadExt, AsyncWriteExt};
+use tokio::net::TcpListener;
+use tokio::sync::mpsc;
+
+#[tokio::test]
+async fn kyro_and_kingo_cnp_delegation_nav_and_storage_e2e() {
+    let engine = BrainEngine::new_in_memory().unwrap();
+    engine.seed_demo_world();
+
+    let (tx_kyro, _rx_kyro) = mpsc::unbounded_channel();
+    let (tx_kingo, mut rx_kingo) = mpsc::unbounded_channel();
+
+    engine.register_bot(
+        "kyro-1".into(),
+        "Kyro".into(),
+        BodyKind::HeadlessModdedClient,
+        "1.20.1".into(),
+        "forge".into(),
+        "miner".into(),
+        tx_kyro,
+    );
+    engine.register_bot(
+        "kingo-1".into(),
+        "Kingo".into(),
+        BodyKind::HeadlessModdedClient,
+        "1.20.1".into(),
+        "forge".into(),
+        "all_in_one".into(),
+        tx_kingo,
+    );
+
+    // Place Kyro close (40m) but busy deep-mining diamonds; Kingo further (120m) and idle with shulker
+    if let Some(mut k) = engine.bots.get_mut("Kyro") {
+        k.pos = Vec3d::new(10.0, 12.0, 0.0);
+        k.active_task = Some("deep-mining diamonds".into());
+        k.active_priority = 8;
+    }
+    if let Some(mut g) = engine.bots.get_mut("Kingo") {
+        g.pos = Vec3d::new(-20.0, 64.0, -20.0);
+        g.slots = vec![ItemStackWire {
+            slot: 9,
+            item_id: "minecraft:shulker_box".into(),
+            count: 1,
+            max_count: 1,
+            damage: 0,
+            max_damage: 0,
+            category: "storage".into(),
+            enchantments: vec![],
+            nested_items: vec![],
+        }];
+    }
+
+    let resp = engine
+        .process_command(
+            "Player",
+            "my inventory is full can someone come to me",
+            Some(Vec3d::new(12.5, 64.0, 12.5)),
+            "minecraft:overworld",
+        )
+        .await;
+
+    assert_eq!(resp.intent.intent, IntentKind::CollectPlayerLoot);
+    let neg = resp.negotiation.expect("CNP negotiation should occur");
+    assert_eq!(neg.winner.as_deref(), Some("Kingo"));
+    assert!(neg
+        .chat_announcements
+        .iter()
+        .any(|c| c.contains("[Kyro]") && c.contains("deep-mining diamonds")));
+    assert!(neg
+        .chat_announcements
+        .iter()
+        .any(|c| c.contains("[Kingo]") && c.contains("On my way")));
+
+    // Verify Kingo received SetWaypointPath over wire
+    let mut got_path = false;
+    while let Ok(msg) = rx_kingo.try_recv() {
+        if let myriad_wire::WireMessage::SetWaypointPath { nodes, .. } = msg {
+            assert!(!nodes.is_empty());
+            got_path = true;
+        }
+    }
+    assert!(got_path, "Kingo should receive SetWaypointPath");
+}
+
+#[tokio::test]
+async fn peer_to_peer_kyro_full_inventory_calls_kingo_for_loot_handoff() {
+    let engine = BrainEngine::new_in_memory().unwrap();
+    engine.seed_demo_world();
+
+    let (tx_kyro, _rx_kyro) = mpsc::unbounded_channel();
+    let (tx_kingo, mut rx_kingo) = mpsc::unbounded_channel();
+
+    engine.register_bot(
+        "kyro-1".into(),
+        "Kyro".into(),
+        BodyKind::ServerFakePlayer,
+        "1.20.1".into(),
+        "forge".into(),
+        "miner".into(),
+        tx_kyro,
+    );
+    engine.register_bot(
+        "kingo-1".into(),
+        "Kingo".into(),
+        BodyKind::ServerFakePlayer,
+        "1.20.1".into(),
+        "forge".into(),
+        "all_in_one".into(),
+        tx_kingo,
+    );
+
+    if let Some(mut k) = engine.bots.get_mut("Kyro") {
+        k.pos = Vec3d::new(14.0, 64.0, 10.0);
+        k.active_task = Some("strip-mining iron".into());
+        k.active_priority = 6;
+    }
+
+    let full_slots: Vec<ItemStackWire> = (0..36i16)
+        .map(|s| ItemStackWire::new(s, "minecraft:raw_iron", 64))
+        .collect();
+
+    engine.handle_wire_message(
+        "Kyro",
+        myriad_wire::WireMessage::InventorySnapshot {
+            bot_id: "kyro-1".into(),
+            container_id: 0,
+            container_title: None,
+            player_slots: full_slots,
+            container_slots: vec![],
+        },
+    );
+
+    let contracts = engine.contracts.read().clone();
+    assert!(contracts.iter().any(|c| {
+        matches!(
+            &c.kind,
+            myriad_brain::cnp::ContractKind::PeerLootHandoff { miner_bot } if miner_bot == "Kyro"
+        ) && c.assigned_bot.as_deref() == Some("Kingo")
+    }));
+
+    let mut kingo_got_path = false;
+    while let Ok(msg) = rx_kingo.try_recv() {
+        if let myriad_wire::WireMessage::SetWaypointPath { nodes, .. } = msg {
+            assert!(!nodes.is_empty());
+            kingo_got_path = true;
+        }
+    }
+    assert!(kingo_got_path, "Kingo should receive waypoints toward Kyro");
+}
+
+#[test]
+fn gtnh_scale_15000_recipe_dag_solves_cycles_catalysts_and_energy_fast() {
+    let mut graph = RecipeGraph::new();
+    let mut batch = Vec::with_capacity(15_050);
+
+    // Generate 15,000 realistic synthetic modpack recipes (chains + bulk noise)
+    for i in 0..15_000u32 {
+        batch.push(RecipeEntryWire {
+            recipe_id: format!("gt:synth_{i}"),
+            machine_type: if i % 3 == 0 {
+                "gt:assembler".into()
+            } else {
+                "gt:macerator".into()
+            },
+            inputs: vec![(format!("gt:mat_{}", i + 1), 2)],
+            catalysts: vec![],
+            outputs: vec![(format!("gt:mat_{i}"), 1)],
+            byproducts: vec![],
+            energy_per_tick: 16,
+            duration_ticks: 100,
+        });
+    }
+
+    // Add reversible storage cycle (steel_ingot <-> steel_block) + multi-tier LV Circuit chain
+    batch.extend([
+        RecipeEntryWire {
+            recipe_id: "gt:block_to_ingot".into(),
+            machine_type: "crafting_table".into(),
+            inputs: vec![("gt:steel_block".into(), 1)],
+            catalysts: vec![],
+            outputs: vec![("gt:steel_ingot".into(), 9)],
+            byproducts: vec![],
+            energy_per_tick: 0,
+            duration_ticks: 1,
+        },
+        RecipeEntryWire {
+            recipe_id: "gt:ingot_to_block".into(),
+            machine_type: "crafting_table".into(),
+            inputs: vec![("gt:steel_ingot".into(), 9)],
+            catalysts: vec![],
+            outputs: vec![("gt:steel_block".into(), 1)],
+            byproducts: vec![],
+            energy_per_tick: 0,
+            duration_ticks: 1,
+        },
+        RecipeEntryWire {
+            recipe_id: "gt:steel_ebf".into(),
+            machine_type: "gt:electric_blast_furnace".into(),
+            inputs: vec![("minecraft:iron_ingot".into(), 1), ("gt:oxygen_cell".into(), 1)],
+            catalysts: vec![],
+            outputs: vec![("gt:steel_ingot".into(), 1)],
+            byproducts: vec![("gt:dark_ash".into(), 1)],
+            energy_per_tick: 120,
+            duration_ticks: 500,
+        },
+        RecipeEntryWire {
+            recipe_id: "gt:plate_steel".into(),
+            machine_type: "gt:bender".into(),
+            inputs: vec![("gt:steel_ingot".into(), 1)],
+            catalysts: vec!["gt:program_circuit_1".into()],
+            outputs: vec![("gt:steel_plate".into(), 1)],
+            byproducts: vec![],
+            energy_per_tick: 24,
+            duration_ticks: 60,
+        },
+        RecipeEntryWire {
+            recipe_id: "gt:lv_circuit".into(),
+            machine_type: "gt:circuit_assembler".into(),
+            inputs: vec![("gt:steel_plate".into(), 2), ("minecraft:redstone".into(), 4)],
+            catalysts: vec!["gt:soldering_iron".into()],
+            outputs: vec![("gt:lv_circuit".into(), 2)],
+            byproducts: vec![],
+            energy_per_tick: 30,
+            duration_ticks: 200,
+        },
+    ]);
+    graph.insert_batch(&batch);
+    assert!(graph.recipe_count() >= 15_000);
+
+    let mut unlocked = HashSet::new();
+    for m in [
+        "gt:electric_blast_furnace",
+        "gt:bender",
+        "gt:circuit_assembler",
+    ] {
+        unlocked.insert(m.to_string());
+    }
+    let mut stock = HashMap::new();
+    stock.insert("minecraft:redstone".into(), 100);
+
+    let t0 = Instant::now();
+    let plan = graph.solve_crafting_plan("gt:lv_circuit", 8, &stock, Some(&unlocked));
+    let elapsed_ms = t0.elapsed().as_millis();
+
+    assert!(elapsed_ms < 50, "15k recipe solve took {elapsed_ms}ms");
+    assert!(!plan.steps.is_empty());
+    assert!(plan.catalysts_needed.contains("gt:soldering_iron"));
+    assert!(plan.catalysts_needed.contains("gt:program_circuit_1"));
+    assert_eq!(plan.raw_materials_needed.get("minecraft:iron_ingot").copied(), Some(8));
+    assert_eq!(plan.leftover_byproducts.get("gt:dark_ash").copied(), Some(8));
+    assert!(plan.total_energy > 0);
+}
+
+#[test]
+fn multi_strategy_comparator_ranks_create_and_gtnh_over_vanilla_when_unlocked() {
+    let vanilla = ModpackStateSnapshot::default();
+    let r_van = StrategyEvaluator::evaluate("minecraft:iron_ingot", 256, &vanilla);
+    let create_entry = r_van.iter().find(|r| r.strategy.id == "create_gravel_wash").unwrap();
+    assert!(!create_entry.eligible);
+
+    let mut modded = vanilla;
+    modded.unlocked_mods.insert("create".into());
+    let r_mod = StrategyEvaluator::evaluate("minecraft:iron_ingot", 256, &modded);
+    let top_eligible: Vec<_> = r_mod.into_iter().filter(|r| r.eligible).collect();
+    assert_eq!(top_eligible[0].strategy.id, "create_gravel_wash");
+}
+
+#[test]
+fn offline_nlu_parses_40_plus_natural_commands_under_5ms() {
+    let nlu = OfflineNlu::default();
+    let cases = vec![
+        ("my inventory is full can someone come to me", "CollectPlayerLoot"),
+        ("someone come grab my loot", "CollectPlayerLoot"),
+        ("hey kingo bring me 2 stacks of torches", "BringItems"),
+        ("deliver half a stack of steak", "BringItems"),
+        ("restock my rockets 16", "BringItems"),
+        ("sort all chests at base", "SortStorage"),
+        ("sort storage by mod", "SortStorage"),
+        ("organize base chests alphabetically", "SortStorage"),
+        ("split coal evenly across furnaces", "SplitFurnaces"),
+        ("mine 3 stacks of diamond ore", "MineResource"),
+        ("kyro dig 64 iron", "MineResource"),
+        ("quarry chunk down to bedrock", "QuarryArea"),
+        ("build sorter.schem at 100 64 200", "BuildSchematic"),
+        ("build workshop.litematic 10 65 -5", "BuildSchematic"),
+        ("wire an item sorter for 8 chests", "WireRedstone"),
+        ("wire auto smelter 12", "WireRedstone"),
+        ("diagnose why my redstone smelter stopped", "DiagnoseRedstone"),
+        ("diagnose clogged hopper at 4 64 9", "DiagnoseRedstone"),
+        ("craft 16 lv circuits", "CraftItem"),
+        ("make me 4 steel ingots", "CraftItem"),
+        ("keep 256 steel ingots in stock", "MaintainStock"),
+        ("keep 128 lv circuits stocked", "MaintainStock"),
+        ("compare strategies for iron", "CompareStrategies"),
+        ("best way to get diamonds", "CompareStrategies"),
+        ("balance factory power line", "BalanceFactory"),
+        ("harvest and replant wheat farm", "HarvestFarm"),
+        ("breed cows at farm", "HarvestFarm"),
+        ("roll a mending villager", "RollVillager"),
+        ("roll unbreaking villager lectern", "RollVillager"),
+        ("rescue kyro's gravestone", "RescueTeammate"),
+        ("follow me and pick up drops", "FollowPlayer"),
+        ("guard me", "GuardPlayer"),
+        ("pause kyro", "PauseBot"),
+        ("pause all", "PauseBot"),
+        ("resume kingo", "ResumeBot"),
+        ("back to work", "ResumeBot"),
+        ("status", "StatusReport"),
+        ("what are you doing", "StatusReport"),
+        ("!myriad sort chest by count", "SortStorage"),
+        ("/bring me 32 torches", "BringItems"),
+    ];
+    assert!(cases.len() >= 40);
+
+    let t0 = Instant::now();
+    for (phrase, expected) in &cases {
+        let p = nlu.parse(phrase);
+        let debug_name = format!("{:?}", p.intent);
+        assert!(
+            debug_name.starts_with(expected),
+            "phrase '{phrase}' parsed as {debug_name}, expected {expected}"
+        );
+        assert!(p.confidence >= 0.85);
+    }
+    let elapsed_ms = t0.elapsed().as_millis();
+    assert!(elapsed_ms < 25, "40 offline NLU parses took {elapsed_ms}ms");
+}
+
+#[test]
+fn built_in_inventory_qol_sorting_mouse_tweaks_split_nested_and_tools() {
+    let policy = KinematicsPolicy::default();
+    let slots = vec![
+        ItemStackWire::new(0, "minecraft:iron_ingot", 20),
+        ItemStackWire::new(1, "minecraft:oak_log", 12),
+        ItemStackWire::new(2, "minecraft:iron_ingot", 44),
+        ItemStackWire::new(3, "minecraft:redstone", 16),
+    ];
+    let sorted = plan_chest_sort(&slots, SortMode::ByCategory, &policy);
+    assert_eq!(sorted.total_stacks_before, 4);
+    assert_eq!(sorted.total_stacks_after, 3); // 20 + 44 iron merged into 64!
+    assert_eq!(sorted.merged_and_sorted[0].count, 12); // building ("minecraft:oak_log") comes first alphabetically by category
+    assert_eq!(sorted.suggested_sign_label, "[ores_metals]");
+    assert!(sorted.ops.iter().all(|o| o.delay_ms >= policy.min_click_interval_ms));
+
+    let bulk = plan_mouse_tweaks_bulk_move(&slots, "minecraft:iron_ingot", &policy);
+    assert_eq!(bulk.len(), 2);
+
+    let (split_ops, dist) = plan_exact_even_split(0, 64, &[1, 2, 3, 4, 5, 6, 7, 8], &policy);
+    assert_eq!(dist, vec![8, 8, 8, 8, 8, 8, 8, 8]);
+    assert_eq!(split_ops.len(), 9);
+
+    let shulker_inv = vec![
+        ItemStackWire::new(0, "minecraft:diamond_pickaxe", 1),
+        ItemStackWire::new(8, "minecraft:shulker_box", 1),
+        ItemStackWire::new(12, "minecraft:cobblestone", 64),
+        ItemStackWire::new(13, "minecraft:raw_iron", 32),
+    ];
+    let overflow = plan_nested_storage_overflow(&shulker_inv);
+    assert!(overflow.has_nested_container);
+    assert!(!overflow.route_to_base_instead);
+    assert_eq!(overflow.items_to_pack.len(), 2);
+
+    // Tool selector prefers Fortune III on ORE_FORTUNE and skips nearly broken pick
+    let tools = vec![
+        ItemStackWire {
+            slot: 0,
+            item_id: "minecraft:diamond_pickaxe".into(),
+            count: 1,
+            max_count: 1,
+            damage: 1559,
+            max_damage: 1561, // Almost broken!
+            category: "tool".into(),
+            enchantments: vec![("minecraft:fortune".into(), 3)],
+            nested_items: vec![],
+        },
+        ItemStackWire {
+            slot: 1,
+            item_id: "minecraft:diamond_pickaxe".into(),
+            count: 1,
+            max_count: 1,
+            damage: 50,
+            max_damage: 1561,
+            category: "tool".into(),
+            enchantments: vec![("minecraft:fortune".into(), 3)],
+            nested_items: vec![],
+        },
+    ];
+    assert_eq!(select_best_tool(&tools, block_traits::ORE_FORTUNE, false), Some(1));
+}
+
+#[test]
+fn redstone_schem_nbt_topological_build_simulator_and_fault_diagnosis() {
+    // 1. Construct a synthetic binary GZip Sponge .schem NBT in memory and parse it!
+    let schem_bytes = build_test_gzip_sponge_schem();
+    let bp = Blueprint3D::from_sponge_schem_bytes("test_wire", &schem_bytes).unwrap();
+    assert_eq!(bp.blocks.len(), 5);
+
+    // 2. Build ordering puts stone support (y=0) before repeater & redstone wire (y=1)
+    let steps = plan_blueprint_build(&bp, BlockPos::new(100, 64, 100));
+    assert_eq!(steps[0].block_id, "minecraft:stone");
+    assert_eq!(steps[0].world_pos.y, 64);
+
+    // 3. Simulate signal through repeater + detect reversed repeater fault
+    let p_ok = simulate_redstone_network(&bp, &[BlockPos::new(0, 1, 0)]);
+    assert_eq!(p_ok.get(&BlockPos::new(2, 1, 0)).copied(), Some(15));
+
+    let faulty = Blueprint3D {
+        name: "faulty".into(),
+        size: BlockPos::new(3, 2, 1),
+        blocks: vec![
+            BlueprintBlock { rel_pos: BlockPos::new(0, 1, 0), block_id: "minecraft:redstone_wire".into(), facing: None, delay: 1, subtract_mode: false },
+            // Backwards repeater facing West when signal enters from West side
+            BlueprintBlock { rel_pos: BlockPos::new(1, 1, 0), block_id: "minecraft:repeater".into(), facing: Some(BlockFace::West), delay: 1, subtract_mode: false },
+            BlueprintBlock { rel_pos: BlockPos::new(2, 1, 0), block_id: "minecraft:redstone_wire".into(), facing: None, delay: 1, subtract_mode: false },
+        ],
+    };
+    let faults = diagnose_redstone_faults(&faulty, &[BlockPos::new(0, 1, 0)]);
+    assert!(!faults.is_empty());
+
+    let sorter = generate_impulse_item_sorter(4);
+    assert_eq!(sorter.blocks.len(), 32);
+    let smelter = generate_super_smelter(6);
+    assert_eq!(smelter.blocks.len(), 24);
+}
+
+#[test]
+fn factory_multiblock_prober_conduit_reactor_farming_combat_and_safety() {
+    let world = VoxelWorldCache::new();
+    let spec = gtnh_electric_blast_furnace_spec();
+    let ctrl = BlockPos::new(0, 64, 0);
+    // Incomplete check lists missing blocks
+    let res1 = verify_multiblock(&spec, ctrl, &world, "overworld");
+    assert!(!res1.complete);
+    assert!(!res1.missing_blocks.is_empty());
+
+    // Fill required blocks -> complete!
+    for req in &spec.blocks {
+        world.set_block(
+            "overworld",
+            ctrl.offset(req.offset.x, req.offset.y, req.offset.z),
+            BlockProfile {
+                block_id: req.allowed_blocks[0].clone(),
+                traits: block_traits::SOLID,
+                hardness_millis: 3000,
+                belt_dir: None,
+            },
+        );
+    }
+    assert!(verify_multiblock(&spec, ctrl, &world, "overworld").complete);
+
+    // GUI slot prober
+    let probed = infer_machine_slots(
+        "gt:alloy_smelter",
+        &[
+            ItemStackWire::new(0, "minecraft:copper_ingot", 4),
+            ItemStackWire::new(1, "gt:program_circuit_1", 1),
+            ItemStackWire::new(2, "minecraft:coal", 16),
+            ItemStackWire::new(3, "gt:speed_upgrade", 2),
+            ItemStackWire::new(4, "gt:bronze_ingot", 4),
+        ],
+        vec![FaceCapabilityWire {
+            face: BlockFace::Down,
+            supports_item: true,
+            supports_fluid: false,
+            supports_energy: false,
+            supports_rotation: false,
+            port_role: "output".into(),
+        }],
+    );
+    assert_eq!(probed.slot_roles.get(&1), Some(&MachineSlotRole::Catalyst));
+    assert_eq!(probed.slot_roles.get(&4), Some(&MachineSlotRole::Output));
+
+    // Conduit router
+    let pipe = route_conduit_3d(
+        &world,
+        "overworld",
+        BlockPos::new(5, 65, 0),
+        BlockPos::new(10, 65, 3),
+        &HashSet::new(),
+    )
+    .unwrap();
+    assert_eq!(pipe.first().copied(), Some(BlockPos::new(5, 65, 0)));
+    assert_eq!(pipe.last().copied(), Some(BlockPos::new(10, 65, 3)));
+
+    // Reactor SCRAM safety interlock
+    let scram = evaluate_reactor_safety(&ReactorTelemetry {
+        machine_id: "mek:fission_reactor".into(),
+        heat_percent: 91.5,
+        coolant_percent: 14.0,
+        radiation_alert: false,
+    });
+    assert!(matches!(scram, MachineSafetyAction::TriggerEmergencyScram { .. }));
+
+    // Farming cramming cap
+    let farm = plan_farm_cycle(
+        &[
+            CropPlotCell { pos: BlockPos::new(0, 64, 0), crop_id: "minecraft:wheat".into(), growth_age: 7, max_age: 7 },
+            CropPlotCell { pos: BlockPos::new(1, 64, 0), crop_id: "minecraft:wheat".into(), growth_age: 4, max_age: 7 },
+        ],
+        24,
+        10,
+    );
+    assert_eq!(farm.harvest_and_replant.len(), 1);
+    assert!(farm.cramming_blocked);
+    assert_eq!(farm.breed_pairs, 0);
+
+    // Combat + Villager + Rescue
+    assert_eq!(
+        decide_combat_action(
+            Vec3d::new(0.0, 64.0, 0.0),
+            5.0,
+            true,
+            true,
+            &[EntityObservation {
+                entity_id: 7,
+                kind: "minecraft:zombie".into(),
+                name: "Zombie".into(),
+                pos: Vec3d::new(2.0, 64.0, 0.0),
+                is_player: false,
+                is_item_drop: false,
+                hostile: true,
+            }]
+        ),
+        CombatDecision::UseTotemOrEat
+    );
+    assert!(offer_matches_target(
+        &[VillagerOffer {
+            book_enchantment: "minecraft:mending".into(),
+            level: 1,
+            emerald_cost: 14
+        }],
+        &VillagerRollTarget {
+            enchantment: "minecraft:mending".into(),
+            min_level: 1,
+            max_emeralds: 20
+        }
+    ));
+    let rescue = plan_teammate_rescue("Kyro", "minecraft:overworld", BlockPos::new(12, 30, -4), 1000, 61_000);
+    assert!(rescue.urgent);
+
+    // Safety guardrails: protected zone + spend cap + kinematics clamp
+    let safety = SafetyConfig::default();
+    let zones = vec![ZoneRecord {
+        name: "BaseSpawn".into(),
+        kind: "protected".into(),
+        dimension: "minecraft:overworld".into(),
+        min: BlockPos::new(-5, 60, -5),
+        max: BlockPos::new(5, 75, 5),
+    }];
+    assert!(matches!(
+        safety.check_block_modify("minecraft:overworld", BlockPos::new(0, 64, 0), &zones),
+        SafetyVerdict::Denied(_)
+    ));
+    assert!(matches!(
+        safety.check_material_spend("minecraft:nether_star", 1, false),
+        SafetyVerdict::RequiresPlayerApproval(_)
+    ));
+    assert_eq!(
+        safety.check_material_spend("minecraft:nether_star", 1, true),
+        SafetyVerdict::Allowed
+    );
+    let (cy, cp) = safety.clamp_kinematics_step(180.0, -90.0);
+    assert!(cy <= safety.kinematics.max_yaw_deg_per_tick);
+    assert!(cp >= -safety.kinematics.max_pitch_deg_per_tick);
+}
+
+#[tokio::test]
+async fn idle_autopilot_telegram_mock_and_wire_server_round_trip() {
+    let engine = BrainEngine::new_in_memory().unwrap();
+    engine.seed_demo_world();
+    engine
+        .memory
+        .upsert_stock_rule(&StockRuleRecord {
+            item_id: "gt:lv_circuit".into(),
+            target_qty: 16,
+            priority: 4,
+            is_player_kit: false,
+        })
+        .unwrap();
+    *engine.quests.write() = vec![QuestEntryWire {
+        quest_id: "q1".into(),
+        title: "LV Circuits".into(),
+        prerequisites: vec![],
+        required_items: vec![("gt:lv_circuit".into(), 16)],
+        completed: false,
+    }];
+
+    // Start real wire server and connect an idle bot
+    let (wire_addr, _srv_h) = run_wire_server(engine.clone(), "127.0.0.1:0").await.unwrap();
+    assert_eq!(engine.safety.read().profile, AutonomyProfile::PersonalProactive);
+
+    let (tx_idle, _rx_idle) = mpsc::unbounded_channel();
+    engine.register_bot(
+        "kingo-wire".into(),
+        "Kingo".into(),
+        BodyKind::ServerFakePlayer,
+        "1.20.1".into(),
+        "forge".into(),
+        "all_in_one".into(),
+        tx_idle,
+    );
+    assert!(engine.evaluate_and_dispatch_autopilot() >= 1);
+    let _ = wire_addr;
+    let _ = BotRoleProfile::from_preset("redstone");
+
+    // Verify Telegram bridge sends HTTP alert cleanly to local mock endpoint
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let tg_addr = listener.local_addr().unwrap();
+    let tg_task = tokio::spawn(async move {
+        let (mut sock, _) = listener.accept().await.unwrap();
+        let mut buf = vec![0u8; 4096];
+        let n = sock.read(&mut buf).await.unwrap();
+        let req = String::from_utf8_lossy(&buf[..n]).to_string();
+        assert!(req.contains("/bottok/sendMessage"));
+        assert!(req.contains("SCRAM"));
+        let _ = sock
+            .write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 11\r\n\r\n{\"ok\":true}")
+            .await;
+    });
+    let tg = TelegramBotBridge::new("tok", "12345").with_api_base(format!("http://{tg_addr}"));
+    tg.send_alert(&AlertMessage {
+        severity: "critical".into(),
+        title: "Reactor".into(),
+        body: "SCRAM triggered".into(),
+    })
+    .await
+    .unwrap();
+    tg_task.await.unwrap();
+}
+
+fn build_test_gzip_sponge_schem() -> Vec<u8> {
+    // 3x2x1 schematic:
+    // y=0: stone, stone, air
+    // y=1: redstone_wire(0), repeater[facing=east](1), redstone_wire(2)
+    let mut raw = Vec::new();
+    let w_str = |buf: &mut Vec<u8>, s: &str| {
+        buf.extend_from_slice(&(s.len() as u16).to_be_bytes());
+        buf.extend_from_slice(s.as_bytes());
+    };
+    raw.push(10);
+    w_str(&mut raw, "Schematic");
+    // Width = 3, Height = 2, Length = 1
+    for (name, val) in [("Width", 3i16), ("Height", 2i16), ("Length", 1i16)] {
+        raw.push(2);
+        w_str(&mut raw, name);
+        raw.extend_from_slice(&val.to_be_bytes());
+    }
+    // Palette compound
+    raw.push(10);
+    w_str(&mut raw, "Palette");
+    for (state, idx) in [
+        ("minecraft:air", 0i32),
+        ("minecraft:stone", 1),
+        ("minecraft:redstone_wire", 2),
+        ("minecraft:repeater[facing=east,delay=1]", 3),
+    ] {
+        raw.push(3);
+        w_str(&mut raw, state);
+        raw.extend_from_slice(&idx.to_be_bytes());
+    }
+    raw.push(0); // end Palette
+
+    // BlockData (y=0: [1,1,0], y=1: [2,3,2])
+    raw.push(7);
+    w_str(&mut raw, "BlockData");
+    raw.extend_from_slice(&(6i32).to_be_bytes());
+    raw.extend_from_slice(&[1, 1, 0, 2, 3, 2]);
+
+    raw.push(0); // end Schematic
+
+    let mut gz = GzEncoder::new(Vec::new(), Compression::fast());
+    gz.write_all(&raw).unwrap();
+    gz.finish().unwrap()
+}

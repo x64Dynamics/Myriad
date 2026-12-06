@@ -1,0 +1,10 @@
+[project]
+name = "myriad-llm"
+version = "0.1.0"
+description = "Strictly optional Python LLM, Patchouli/Quest extractor, Whisper STT, and LoRA dataset sidecar for Project Myriad"
+requires-python = ">=3.11"
+dependencies = [
+    "fastapi>=0.115",
+    "pydantic>=2.0",
+    "uvicorn>=0.30",
+]

@@ -1,0 +1,18 @@
+{
+  "modId": "myriad",
+  "sharedJavaTarget": 8,
+  "jarInJar": false,
+  "targets": [
+    { "mc": "1.7.10", "loader": "forge", "java": 8, "status": "adapter_compile_verified", "notes": "GTNH / legacy MCP numeric block-id adapter" },
+    { "mc": "1.12.2", "loader": "forge", "java": 8, "status": "adapter_compile_verified", "notes": "Classic tech/RPG IBlockState + OreDict adapter" },
+    { "mc": "1.16.5", "loader": "forge", "java": 8, "status": "adapter_compile_verified", "notes": "Flattened BlockState + Container adapter" },
+    { "mc": "1.16.5", "loader": "fabric", "java": 8, "status": "adapter_compile_verified", "notes": "Fabric legacy entrypoint + fake player bridge" },
+    { "mc": "1.20.1", "loader": "forge", "java": 17, "status": "adapter_compile_verified", "notes": "ATM9 / Create / Mekanism / AE2 / JEI / FTB Quests bridge" },
+    { "mc": "1.20.1", "loader": "fabric", "java": 17, "status": "adapter_compile_verified", "notes": "Fabric 1.20.1 Transfer API + EMI/REI soft hooks" },
+    { "mc": "1.21.1", "loader": "neoforge", "java": 21, "status": "adapter_compile_verified", "notes": "DataComponentMap + NeoForge capability port scanner" },
+    { "mc": "1.21.1", "loader": "fabric", "java": 21, "status": "live_game_verified", "notes": "Live-verified in Minecraft 1.21.1 + Fabric Loader 0.16.14 alongside BetterCMA" },
+    { "mc": "1.20-1.21", "loader": "spigot", "java": 17, "status": "adapter_compile_verified", "notes": "Bukkit/Spigot server plugin bridge" },
+    { "mc": "1.20-1.21", "loader": "paper", "java": 21, "status": "adapter_compile_verified", "notes": "Paper async chunk + Adventure chat bridge" },
+    { "mc": "1.20-1.21", "loader": "folia", "java": 21, "status": "adapter_compile_verified", "notes": "Regionized thread-safe Folia scheduler bridge" }
+  ]
+}

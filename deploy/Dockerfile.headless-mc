@@ -1,0 +1,6 @@
+FROM eclipse-temurin:21-jre-jammy
+RUN apt-get update && apt-get install -y xvfb mesa-utils && rm -rf /var/lib/apt/lists/*
+WORKDIR /mc
+# Drops built Myriad mod JAR and runs any Forge/NeoForge/Fabric modpack client headless (no GPU/window)
+ENV MYRIAD_HEADLESS=true
+CMD ["xvfb-run", "-a", "java", "-Dmyriad.headless=true", "-Dmyriad.bodyKind=HEADLESS_MODDED_CLIENT", "-Xms1024M", "-Xmx2048M", "-jar", "modpack-launcher.jar", "--nogui"]

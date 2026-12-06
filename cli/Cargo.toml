@@ -1,0 +1,23 @@
+[package]
+name = "myriad-cli"
+version.workspace = true
+edition.workspace = true
+
+[[bin]]
+name = "myriad"
+path = "src/main.rs"
+
+[dependencies]
+myriad-wire = { path = "../wire" }
+myriad-nav = { path = "../nav" }
+myriad-brain = { path = "../brain" }
+myriad-protocol-body = { path = "../protocol-body" }
+myriad-sync = { path = "../sync" }
+anyhow.workspace = true
+tokio.workspace = true
+tracing.workspace = true
+tracing-subscriber.workspace = true
+clap.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+toml.workspace = true

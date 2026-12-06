@@ -1,0 +1,41 @@
+services:
+  brain:
+    build:
+      context: ..
+      dockerfile: deploy/Dockerfile.brain
+    ports:
+      - "8080:8080"
+      - "9400:9400"
+    volumes:
+      - ../data:/app/data
+    restart: unless-stopped
+
+  protocol-worker:
+    build:
+      context: ..
+      dockerfile: deploy/Dockerfile.protocol-worker
+    depends_on:
+      - brain
+    volumes:
+      - ./configs/bots.example.toml:/app/bots.toml:ro
+    command: ["--brain-addr", "brain:9400", "--mc-addr", "${MC_SERVER_ADDR:-host.docker.internal:25565}", "--config", "/app/bots.toml"]
+    restart: unless-stopped
+
+  headless-modpack:
+    profiles: ["headless-modpack"]
+    build:
+      context: ..
+      dockerfile: deploy/Dockerfile.headless-mc
+    environment:
+      - MYRIAD_BRAIN_HOST=brain
+      - MYRIAD_BRAIN_PORT=9400
+
+  llm-sidecar:
+    profiles: ["ai-sidecar"]
+    build:
+      context: ..
+      dockerfile: deploy/Dockerfile.llm
+    ports:
+      - "8090:8090"
+    environment:
+      - MYRIAD_LLM_BACKEND=auto

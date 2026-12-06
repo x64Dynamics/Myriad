@@ -1,0 +1,13 @@
+[package]
+name = "myriad-wire"
+version.workspace = true
+edition.workspace = true
+
+[dependencies]
+serde.workspace = true
+thiserror.workspace = true
+tokio = { workspace = true, optional = true }
+
+[features]
+default = ["tokio-io"]
+tokio-io = ["dep:tokio"]

@@ -1,0 +1,21 @@
+mc_version = "1.21.1"
+
+[[bots]]
+id = "bot-kyro-1"
+name = "Kyro"
+role = "miner"
+
+[[bots]]
+id = "bot-kingo-1"
+name = "Kingo"
+role = "all_in_one"
+
+[[bots]]
+id = "bot-volt-1"
+name = "Volt"
+role = "factory"
+
+[[bots]]
+id = "bot-pulse-1"
+name = "Pulse"
+role = "redstone"

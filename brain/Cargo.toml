@@ -1,0 +1,24 @@
+[package]
+name = "myriad-brain"
+version.workspace = true
+edition.workspace = true
+
+[dependencies]
+myriad-wire = { path = "../wire" }
+myriad-nav = { path = "../nav" }
+myriad-sync = { path = "../sync" }
+anyhow.workspace = true
+thiserror.workspace = true
+tokio.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+tracing.workspace = true
+axum.workspace = true
+tower-http.workspace = true
+rusqlite.workspace = true
+flate2.workspace = true
+dashmap.workspace = true
+parking_lot.workspace = true
+reqwest.workspace = true
+uuid.workspace = true
+futures-util.workspace = true

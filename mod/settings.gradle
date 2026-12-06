@@ -1,0 +1,27 @@
+rootProject.name = 'myriad-mod'
+
+include ':shared'
+include ':versions:v1_7_10'
+include ':versions:v1_12_2'
+include ':versions:v1_16_5'
+include ':versions:v1_20_1'
+include ':versions:v1_21_1'
+include ':loader:fabric'
+include ':loader:forge'
+include ':loader:neoforge'
+include ':plugins:spigot'
+include ':plugins:paper'
+include ':plugins:folia'
+
+project(':shared').projectDir = file('shared')
+project(':versions:v1_7_10').projectDir = file('versions/1.7.10')
+project(':versions:v1_12_2').projectDir = file('versions/1.12.2')
+project(':versions:v1_16_5').projectDir = file('versions/1.16.5')
+project(':versions:v1_20_1').projectDir = file('versions/1.20.1')
+project(':versions:v1_21_1').projectDir = file('versions/1.21.1')
+project(':loader:fabric').projectDir = file('loader/fabric')
+project(':loader:forge').projectDir = file('loader/forge')
+project(':loader:neoforge').projectDir = file('loader/neoforge')
+project(':plugins:spigot').projectDir = file('plugins/spigot')
+project(':plugins:paper').projectDir = file('plugins/paper')
+project(':plugins:folia').projectDir = file('plugins/folia')

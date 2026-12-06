@@ -1,0 +1,13 @@
+{
+  "schemaVersion": 1,
+  "id": "myriad",
+  "version": "0.1.0",
+  "name": "Myriad",
+  "description": "Autonomous multi-agent Minecraft bots with MyriadNav, modpack introspection, built-in QoL, and external Brain sync.",
+  "authors": ["KyroXova"],
+  "license": "MIT",
+  "environment": "*",
+  "entrypoints": {
+    "main": ["dev.myriad.loader.fabric.FabricModEntry"]
+  }
+}

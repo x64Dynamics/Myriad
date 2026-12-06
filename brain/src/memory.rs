@@ -1,0 +1,339 @@
+use anyhow::Result;
+use myriad_wire::BlockPos;
+use parking_lot::Mutex;
+use rusqlite::{params, Connection};
+use serde::{Deserialize, Serialize};
+use std::path::Path;
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ZoneRecord {
+    pub name: String,
+    pub kind: String, // "base", "work", "protected", "danger"
+    pub dimension: String,
+    pub min: BlockPos,
+    pub max: BlockPos,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct StorageEntryRecord {
+    pub container_id: String,
+    pub container_kind: String, // "chest", "barrel", "drawer", "shulker", "ae2"
+    pub dimension: String,
+    pub pos: BlockPos,
+    pub label: String,
+    pub item_id: String,
+    pub count: u32,
+    pub category: String,
+    pub mod_id: String,
+    pub updated_at_ms: u64,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct StockRuleRecord {
+    pub item_id: String,
+    pub target_qty: u32,
+    pub priority: u8,
+    pub is_player_kit: bool,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct DeathBeaconRecord {
+    pub bot_name: String,
+    pub dimension: String,
+    pub pos: BlockPos,
+    pub cause: String,
+    pub died_at_ms: u64,
+    pub recovered: bool,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct NluTraceRecord {
+    pub id: i64,
+    pub raw_text: String,
+    pub intent_json: String,
+    pub target_bot: Option<String>,
+    pub confidence: f32,
+    pub created_at_ms: u64,
+}
+
+pub struct MemoryStore {
+    conn: Mutex<Connection>,
+}
+
+impl MemoryStore {
+    pub fn open(path: &Path) -> Result<Self> {
+        if let Some(parent) = path.parent() {
+            if !parent.as_os_str().is_empty() {
+                std::fs::create_dir_all(parent)?;
+            }
+        }
+        let conn = Connection::open(path)?;
+        let store = Self {
+            conn: Mutex::new(conn),
+        };
+        store.init_schema()?;
+        Ok(store)
+    }
+
+    pub fn open_in_memory() -> Result<Self> {
+        let conn = Connection::open_in_memory()?;
+        let store = Self {
+            conn: Mutex::new(conn),
+        };
+        store.init_schema()?;
+        Ok(store)
+    }
+
+    fn init_schema(&self) -> Result<()> {
+        let conn = self.conn.lock();
+        conn.execute_batch(
+            "
+            CREATE TABLE IF NOT EXISTS zones (
+                name TEXT PRIMARY KEY,
+                kind TEXT NOT NULL,
+                dimension TEXT NOT NULL,
+                min_x INTEGER NOT NULL, min_y INTEGER NOT NULL, min_z INTEGER NOT NULL,
+                max_x INTEGER NOT NULL, max_y INTEGER NOT NULL, max_z INTEGER NOT NULL
+            );
+            CREATE TABLE IF NOT EXISTS storage_index (
+                container_id TEXT NOT NULL,
+                container_kind TEXT NOT NULL,
+                dimension TEXT NOT NULL,
+                x INTEGER NOT NULL, y INTEGER NOT NULL, z INTEGER NOT NULL,
+                label TEXT NOT NULL,
+                item_id TEXT NOT NULL,
+                count INTEGER NOT NULL,
+                category TEXT NOT NULL,
+                mod_id TEXT NOT NULL,
+                updated_at_ms INTEGER NOT NULL,
+                PRIMARY KEY (container_id, item_id)
+            );
+            CREATE TABLE IF NOT EXISTS stock_rules (
+                item_id TEXT PRIMARY KEY,
+                target_qty INTEGER NOT NULL,
+                priority INTEGER NOT NULL,
+                is_player_kit INTEGER NOT NULL
+            );
+            CREATE TABLE IF NOT EXISTS probed_machines (
+                block_id TEXT PRIMARY KEY,
+                schema_json TEXT NOT NULL,
+                updated_at_ms INTEGER NOT NULL
+            );
+            CREATE TABLE IF NOT EXISTS death_beacons (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                bot_name TEXT NOT NULL,
+                dimension TEXT NOT NULL,
+                x INTEGER NOT NULL, y INTEGER NOT NULL, z INTEGER NOT NULL,
+                cause TEXT NOT NULL,
+                died_at_ms INTEGER NOT NULL,
+                recovered INTEGER NOT NULL DEFAULT 0
+            );
+            CREATE TABLE IF NOT EXISTS audit_events (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                actor TEXT NOT NULL,
+                event_type TEXT NOT NULL,
+                detail TEXT NOT NULL,
+                created_at_ms INTEGER NOT NULL
+            );
+            CREATE TABLE IF NOT EXISTS nlu_traces (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                raw_text TEXT NOT NULL,
+                intent_json TEXT NOT NULL,
+                target_bot TEXT,
+                confidence REAL NOT NULL,
+                created_at_ms INTEGER NOT NULL
+            );
+            ",
+        )?;
+        Ok(())
+    }
+
+    pub fn upsert_zone(&self, z: &ZoneRecord) -> Result<()> {
+        let conn = self.conn.lock();
+        conn.execute(
+            "INSERT INTO zones (name, kind, dimension, min_x, min_y, min_z, max_x, max_y, max_z)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)
+             ON CONFLICT(name) DO UPDATE SET kind=?2, dimension=?3, min_x=?4, min_y=?5, min_z=?6, max_x=?7, max_y=?8, max_z=?9",
+            params![z.name, z.kind, z.dimension, z.min.x, z.min.y, z.min.z, z.max.x, z.max.y, z.max.z],
+        )?;
+        Ok(())
+    }
+
+    pub fn list_zones(&self) -> Result<Vec<ZoneRecord>> {
+        let conn = self.conn.lock();
+        let mut stmt = conn.prepare(
+            "SELECT name, kind, dimension, min_x, min_y, min_z, max_x, max_y, max_z FROM zones",
+        )?;
+        let rows = stmt.query_map([], |r| {
+            Ok(ZoneRecord {
+                name: r.get(0)?,
+                kind: r.get(1)?,
+                dimension: r.get(2)?,
+                min: BlockPos::new(r.get(3)?, r.get(4)?, r.get(5)?),
+                max: BlockPos::new(r.get(6)?, r.get(7)?, r.get(8)?),
+            })
+        })?;
+        Ok(rows.filter_map(Result::ok).collect())
+    }
+
+    pub fn upsert_storage_entry(&self, e: &StorageEntryRecord) -> Result<()> {
+        let conn = self.conn.lock();
+        conn.execute(
+            "INSERT INTO storage_index
+             (container_id, container_kind, dimension, x, y, z, label, item_id, count, category, mod_id, updated_at_ms)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12)
+             ON CONFLICT(container_id, item_id) DO UPDATE SET
+               container_kind=?2, dimension=?3, x=?4, y=?5, z=?6, label=?7, count=?9, category=?10, mod_id=?11, updated_at_ms=?12",
+            params![
+                e.container_id,
+                e.container_kind,
+                e.dimension,
+                e.pos.x,
+                e.pos.y,
+                e.pos.z,
+                e.label,
+                e.item_id,
+                e.count,
+                e.category,
+                e.mod_id,
+                e.updated_at_ms as i64
+            ],
+        )?;
+        Ok(())
+    }
+
+    pub fn search_storage(&self, query: &str) -> Result<Vec<StorageEntryRecord>> {
+        let conn = self.conn.lock();
+        let pattern = format!("%{}%", query.to_ascii_lowercase());
+        let mut stmt = conn.prepare(
+            "SELECT container_id, container_kind, dimension, x, y, z, label, item_id, count, category, mod_id, updated_at_ms
+             FROM storage_index
+             WHERE lower(item_id) LIKE ?1 OR lower(category) LIKE ?1 OR lower(mod_id) LIKE ?1 OR lower(label) LIKE ?1
+             ORDER BY count DESC",
+        )?;
+        let rows = stmt.query_map([pattern], |r| {
+            Ok(StorageEntryRecord {
+                container_id: r.get(0)?,
+                container_kind: r.get(1)?,
+                dimension: r.get(2)?,
+                pos: BlockPos::new(r.get(3)?, r.get(4)?, r.get(5)?),
+                label: r.get(6)?,
+                item_id: r.get(7)?,
+                count: r.get::<_, i64>(8)? as u32,
+                category: r.get(9)?,
+                mod_id: r.get(10)?,
+                updated_at_ms: r.get::<_, i64>(11)? as u64,
+            })
+        })?;
+        Ok(rows.filter_map(Result::ok).collect())
+    }
+
+    pub fn total_stock_of(&self, item_id: &str) -> Result<u32> {
+        let conn = self.conn.lock();
+        let sum: Option<i64> = conn.query_row(
+            "SELECT SUM(count) FROM storage_index WHERE item_id = ?1",
+            [item_id],
+            |r| r.get(0),
+        )?;
+        Ok(sum.unwrap_or(0).max(0) as u32)
+    }
+
+    pub fn upsert_stock_rule(&self, rule: &StockRuleRecord) -> Result<()> {
+        let conn = self.conn.lock();
+        conn.execute(
+            "INSERT INTO stock_rules (item_id, target_qty, priority, is_player_kit)
+             VALUES (?1, ?2, ?3, ?4)
+             ON CONFLICT(item_id) DO UPDATE SET target_qty=?2, priority=?3, is_player_kit=?4",
+            params![rule.item_id, rule.target_qty, rule.priority, if rule.is_player_kit { 1 } else { 0 }],
+        )?;
+        Ok(())
+    }
+
+    pub fn list_stock_rules(&self) -> Result<Vec<StockRuleRecord>> {
+        let conn = self.conn.lock();
+        let mut stmt = conn.prepare("SELECT item_id, target_qty, priority, is_player_kit FROM stock_rules")?;
+        let rows = stmt.query_map([], |r| {
+            Ok(StockRuleRecord {
+                item_id: r.get(0)?,
+                target_qty: r.get::<_, i64>(1)? as u32,
+                priority: r.get::<_, i64>(2)? as u8,
+                is_player_kit: r.get::<_, i64>(3)? != 0,
+            })
+        })?;
+        Ok(rows.filter_map(Result::ok).collect())
+    }
+
+    pub fn save_probed_machine(&self, block_id: &str, schema_json: &str, updated_at_ms: u64) -> Result<()> {
+        let conn = self.conn.lock();
+        conn.execute(
+            "INSERT INTO probed_machines (block_id, schema_json, updated_at_ms) VALUES (?1, ?2, ?3)
+             ON CONFLICT(block_id) DO UPDATE SET schema_json=?2, updated_at_ms=?3",
+            params![block_id, schema_json, updated_at_ms as i64],
+        )?;
+        Ok(())
+    }
+
+    pub fn get_probed_machine(&self, block_id: &str) -> Result<Option<String>> {
+        let conn = self.conn.lock();
+        let mut stmt = conn.prepare("SELECT schema_json FROM probed_machines WHERE block_id = ?1")?;
+        let mut rows = stmt.query([block_id])?;
+        if let Some(row) = rows.next()? {
+            return Ok(Some(row.get(0)?));
+        }
+        Ok(None)
+    }
+
+    pub fn record_death(&self, d: &DeathBeaconRecord) -> Result<()> {
+        let conn = self.conn.lock();
+        conn.execute(
+            "INSERT INTO death_beacons (bot_name, dimension, x, y, z, cause, died_at_ms, recovered)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)",
+            params![d.bot_name, d.dimension, d.pos.x, d.pos.y, d.pos.z, d.cause, d.died_at_ms as i64, if d.recovered { 1 } else { 0 }],
+        )?;
+        Ok(())
+    }
+
+    pub fn log_audit(&self, actor: &str, event_type: &str, detail: &str, created_at_ms: u64) -> Result<()> {
+        let conn = self.conn.lock();
+        conn.execute(
+            "INSERT INTO audit_events (actor, event_type, detail, created_at_ms) VALUES (?1, ?2, ?3, ?4)",
+            params![actor, event_type, detail, created_at_ms as i64],
+        )?;
+        Ok(())
+    }
+
+    pub fn record_nlu_trace(
+        &self,
+        raw_text: &str,
+        intent_json: &str,
+        target_bot: Option<&str>,
+        confidence: f32,
+        created_at_ms: u64,
+    ) -> Result<()> {
+        let conn = self.conn.lock();
+        conn.execute(
+            "INSERT INTO nlu_traces (raw_text, intent_json, target_bot, confidence, created_at_ms)
+             VALUES (?1, ?2, ?3, ?4, ?5)",
+            params![raw_text, intent_json, target_bot, confidence, created_at_ms as i64],
+        )?;
+        Ok(())
+    }
+
+    pub fn export_nlu_traces(&self) -> Result<Vec<NluTraceRecord>> {
+        let conn = self.conn.lock();
+        let mut stmt = conn.prepare(
+            "SELECT id, raw_text, intent_json, target_bot, confidence, created_at_ms FROM nlu_traces ORDER BY id ASC",
+        )?;
+        let rows = stmt.query_map([], |r| {
+            Ok(NluTraceRecord {
+                id: r.get(0)?,
+                raw_text: r.get(1)?,
+                intent_json: r.get(2)?,
+                target_bot: r.get(3)?,
+                confidence: r.get::<_, f64>(4)? as f32,
+                created_at_ms: r.get::<_, i64>(5)? as u64,
+            })
+        })?;
+        Ok(rows.filter_map(Result::ok).collect())
+    }
+}

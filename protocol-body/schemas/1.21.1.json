@@ -1,0 +1,42 @@
+{
+  "version": "1.21.1",
+  "protocol_version": 767,
+  "has_configuration_state": true,
+  "supports_compression": true,
+  "position_encoding": "modern_x_z_y",
+  "c2s": {
+    "handshake": 0,
+    "login_start": 0,
+    "login_acknowledged": 3,
+    "config_finish": 3,
+    "keep_alive": 24,
+    "chat_message": 6,
+    "use_entity": 22,
+    "player_position": 26,
+    "player_position_look": 27,
+    "player_digging": 36,
+    "use_item_on": 56,
+    "held_item_change": 47,
+    "click_window": 14,
+    "close_window": 15
+  },
+  "s2c": {
+    "login_disconnect": 0,
+    "encryption_request": 1,
+    "login_success": 2,
+    "set_compression": 3,
+    "config_finish": 3,
+    "keep_alive": 38,
+    "join_game": 43,
+    "chat_message": 108,
+    "player_position_look": 64,
+    "spawn_player": 1,
+    "spawn_object": 1,
+    "chunk_data": 39,
+    "block_change": 9,
+    "open_window": 52,
+    "close_window": 18,
+    "set_slot": 21,
+    "window_items": 19
+  }
+}

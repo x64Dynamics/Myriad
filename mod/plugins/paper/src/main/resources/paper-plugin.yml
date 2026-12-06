@@ -1,0 +1,5 @@
+name: Myriad
+version: 0.1.0
+main: dev.myriad.plugins.paper.PaperPluginBridge
+api-version: '1.21'
+description: Project Myriad Paper Async Bridge
