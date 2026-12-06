@@ -155,6 +155,7 @@ public final class MyriadFakeServerPlayer extends ServerPlayer implements Myriad
     private boolean manualSprint = false;
     private boolean manualSneak = false;
     private long manualUntilMs = 0L;
+    private double verticalVelocity = 0.0;
     private volatile boolean pendingDespawn = false;
 
     private MyriadFakeServerPlayer(
@@ -244,7 +245,7 @@ public final class MyriadFakeServerPlayer extends ServerPlayer implements Myriad
                     rolePreset,
                     Arrays.asList("recipes", "containers", "shulkers", "universal", "fake_player")));
         } catch (IOException e) {
-            MyriadFabric1211Mod.LOGGER.warn("FakePlayer {} could not connect to Brain: {}", botName, e.getMessage());
+            MyriadFabricMod.LOGGER.warn("FakePlayer {} could not connect to Brain: {}", botName, e.getMessage());
         }
     }
 
@@ -274,8 +275,10 @@ public final class MyriadFakeServerPlayer extends ServerPlayer implements Myriad
         } else if (follower.remainingWaypoints() > 0) {
             follower.tick(this, policy);
         } else if (!onGround() && !isInWater()) {
-            // Apply simple gravity settle when standing
-            move(MoverType.SELF, new Vec3(0.0, -0.15, 0.0));
+            verticalVelocity = Math.max(-3.92, (verticalVelocity - 0.08) * 0.98);
+            move(MoverType.SELF, new Vec3(0.0, verticalVelocity, 0.0));
+        } else {
+            verticalVelocity = 0.0;
         }
 
         int cx = Math.floorDiv((int) Math.floor(getX()), 16);
@@ -307,7 +310,7 @@ public final class MyriadFakeServerPlayer extends ServerPlayer implements Myriad
             } else if (msg instanceof WireMessage.SendChatOut) {
                 String text = ((WireMessage.SendChatOut) msg).message;
                 server.getPlayerList().broadcastSystemMessage(
-                        Component.literal("§b<" + botName + ">§r " + text.replaceFirst("^\\[[^]]+\\]\\s*", "")), false);
+                        Component.literal("Â§b<" + botName + ">Â§r " + text.replaceFirst("^\\[[^]]+\\]\\s*", "")), false);
             } else if (msg instanceof WireMessage.SetWaypointPath) {
                 List<WireTypes.WaypointNode> nodes = ((WireMessage.SetWaypointPath) msg).nodes;
                 follower.setPath(nodes);
@@ -758,9 +761,18 @@ public final class MyriadFakeServerPlayer extends ServerPlayer implements Myriad
 
         double dx = (fwdX * forward + rightX * strafe) * speed;
         double dz = (fwdZ * forward + rightZ * strafe) * speed;
-        double dy = (jump && onGround()) ? 0.42 : (!onGround() && !isInWater() ? -0.14 : 0.0);
+        if (onGround()) {
+            verticalVelocity = jump ? 0.42 : 0.0;
+        } else if (isInWater()) {
+            verticalVelocity = jump ? 0.14 : -0.04;
+        } else {
+            verticalVelocity = Math.max(-3.92, (verticalVelocity - 0.08) * 0.98);
+        }
 
-        move(MoverType.SELF, new Vec3(dx, dy, dz));
+        move(MoverType.SELF, new Vec3(dx, verticalVelocity, dz));
+        if (onGround() && verticalVelocity < 0.0) {
+            verticalVelocity = 0.0;
+        }
         serverLevel().getChunkSource().move(this);
     }
 

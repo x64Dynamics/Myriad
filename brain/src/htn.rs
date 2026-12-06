@@ -149,6 +149,18 @@ impl HtnPlan {
                     HtnStageKind::SortOrDepositContainer { mode: "by_category".into() },
                 ));
             }
+            ContractKind::FollowPlayer { player } => {
+                steps.push(step(
+                    format!("Move to {}", player),
+                    HtnStageKind::NavigateNear { target, radius: 2 },
+                ));
+            }
+            ContractKind::GuardPlayer { player } => {
+                steps.push(step(
+                    format!("Move to Guard {}", player),
+                    HtnStageKind::NavigateNear { target, radius: 3 },
+                ));
+            }
             _ => {
                 steps.push(step(
                     "Navigate to Target",
@@ -303,6 +315,18 @@ pub fn step_htn_plan(
                             path_id: seq(),
                             dimension: plan.dimension.clone(),
                             nodes: path2.waypoints,
+                        });
+                    } else {
+                        out.push(WireMessage::SetWaypointPath {
+                            path_id: seq(),
+                            dimension: plan.dimension.clone(),
+                            nodes: vec![myriad_wire::WaypointNode {
+                                pos: target,
+                                movement_kind: myriad_wire::MovementKindWire::Traverse,
+                                look_yaw: bot.yaw,
+                                look_pitch: bot.pitch,
+                                target_face: None,
+                            }],
                         });
                     }
                 }

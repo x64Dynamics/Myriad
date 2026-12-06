@@ -6,10 +6,10 @@ public final class HumanKinematics {
     private HumanKinematics() {}
 
     public static float wrapDegrees(float deg) {
-        float val = deg % 360.0f;
-        if (val >= 180.0f) val -= 360.0f;
-        if (val < -180.0f) val += 360.0f;
-        return val;
+        float wrapped = deg % 360.0f;
+        if (wrapped >= 180.0f) wrapped -= 360.0f;
+        if (wrapped < -180.0f) wrapped += 360.0f;
+        return wrapped;
     }
 
     public static float clamp(float val, float min, float max) {

@@ -1,16 +1,16 @@
-package dev.myriad.versions;
+package dev.myriad.version;
 
 import static org.junit.jupiter.api.Assertions.*;
 
 import dev.myriad.shared.wire.WireTypes;
-import dev.myriad.versions.v1_20_1.V1_20_1Adapter;
+import dev.myriad.version.VersionAdapter;
 import java.util.Collections;
 import org.junit.jupiter.api.Test;
 
-public class V1_20_1AdapterTest {
+public class VersionAdapterTest {
     @Test
     public void mapsCreateBeltWaystonesAndNestedBackpacks() {
-        V1_20_1Adapter a = new V1_20_1Adapter();
+        VersionAdapter a = new VersionAdapter();
         WireTypes.PaletteEntry belt = a.mapModdedBlockState("create:belt[facing=east]", 0.8f);
         assertTrue((belt.traits & WireTypes.BlockTraits.CREATE_BELT) != 0);
         WireTypes.PaletteEntry ws = a.mapModdedBlockState("waystones:waystone", 4.0f);

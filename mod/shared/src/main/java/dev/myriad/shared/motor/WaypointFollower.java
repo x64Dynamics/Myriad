@@ -35,7 +35,12 @@ public final class WaypointFollower {
         double dx = target.x - pos.x;
         double dz = target.z - pos.z;
         double horiz = Math.sqrt(dx * dx + dz * dz);
-        if (horiz < 0.35 && Math.abs(target.y - pos.y) < 1.1) {
+        if (horiz < 0.65 && Math.abs(target.y - pos.y) < 1.25) {
+            queue.pollFirst();
+            return;
+        }
+        if (horiz < 0.65 && target.y <= pos.y - 1.25) {
+            // Waypoint is directly below at same X/Z; advance so we don't orbit in place
             queue.pollFirst();
             return;
         }
@@ -45,7 +50,10 @@ public final class WaypointFollower {
         float[] nextAngles = HumanKinematics.stepToward(
                 body.getYaw(), body.getPitch(), desired[0], desired[1], policy);
         body.setLookAngles(nextAngles[0], nextAngles[1]);
+        float yawDiff = Math.abs(HumanKinematics.wrapDegrees(desired[0] - nextAngles[0]));
+        float forward = yawDiff > 65.0f ? 0.0f : 1.0f;
         boolean jump = target.y > pos.y + 0.4;
-        body.moveInput(1.0f, 0.0f, jump, horiz > 3.0, false);
+        boolean sprint = horiz > 3.0 && yawDiff < 25.0f;
+        body.moveInput(forward, 0.0f, jump, sprint, false);
     }
 }

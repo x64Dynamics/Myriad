@@ -21,6 +21,7 @@ pub enum IntentKind {
     RescueTeammate { bot_name: String },
     FollowPlayer,
     GuardPlayer,
+    Greeting,
     PauseBot,
     ResumeBot,
     StatusReport,
@@ -383,7 +384,14 @@ impl OfflineNlu {
                 trace_tags: vec!["villager".into()],
             };
         }
-        if cleaned.contains("follow me") {
+        if cleaned.contains("follow me")
+            || cleaned.contains("come here")
+            || cleaned.contains("come to me")
+            || cleaned.contains("come over")
+            || cleaned.contains("over here")
+            || cleaned.contains("walk here")
+            || tokens.iter().any(|t| *t == "come")
+        {
             return ParsedIntent {
                 intent: IntentKind::FollowPlayer,
                 confidence: 0.94,
@@ -399,6 +407,20 @@ impl OfflineNlu {
                 target_bot,
                 raw_text: raw.to_string(),
                 trace_tags: vec!["combat".into()],
+            };
+        }
+        if tokens.iter().any(|t| {
+            matches!(
+                t.trim_matches(|c: char| !c.is_alphanumeric()),
+                "hi" | "hii" | "hiii" | "hello" | "hey" | "yo" | "sup" | "greetings"
+            )
+        }) {
+            return ParsedIntent {
+                intent: IntentKind::Greeting,
+                confidence: 0.92,
+                target_bot,
+                raw_text: raw.to_string(),
+                trace_tags: vec!["social".into()],
             };
         }
 

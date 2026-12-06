@@ -1,11 +1,11 @@
-package dev.myriad.versions.v1_16_5;
+package dev.myriad.version;
 
 import dev.myriad.shared.wire.WireTypes;
 
 /**
  * Thin 1.16.5 Forge/Fabric adapter mapping flattened BlockState + modern Container menus.
  */
-public final class V1_16_5Adapter {
+public final class VersionAdapter {
     public String getMinecraftVersion() {
         return "1.16.5";
     }

@@ -33,7 +33,7 @@ import java.util.Locale;
  * streams live compressed OpenGL VideoFrames, pushes full GUI/Settings/Session/LAN state,
  * injects interactive in-GUI [Myriad Sort] on containers, and dispatches full UniversalCommand KVM controls.
  */
-public final class MyriadFabric1211ClientMod implements ClientModInitializer {
+public final class MyriadFabricClientMod implements ClientModInitializer {
     private final LiveFrameStreamer frameStreamer = new LiveFrameStreamer();
     private final UniversalClientController controller = new UniversalClientController(frameStreamer);
     private final MyriadHudRenderer hudRenderer = new MyriadHudRenderer();
@@ -159,13 +159,15 @@ public final class MyriadFabric1211ClientMod implements ClientModInitializer {
             next.connect(new WireMessage.Hello(
                     botId,
                     botName,
-                    WireTypes.BodyKind.HEADLESS_MODDED_CLIENT,
+                    HeadlessRenderGate.shouldSkipWorldRender()
+                            ? WireTypes.BodyKind.HEADLESS_MODDED_CLIENT
+                            : WireTypes.BodyKind.HUMAN_CLIENT,
                     "1.21.1",
                     "fabric",
                     "all_in_one",
                     Arrays.asList("universal", "kvm", "video_stream", "worlds", "lan", "settings")));
             this.client = next;
-            MyriadFabric1211Mod.LOGGER.info("Client bot {} connected to Brain {}:{}", botName, host, port);
+            MyriadFabricMod.LOGGER.info("Client bot {} connected to Brain {}:{}", botName, host, port);
         } catch (IOException ignored) {
         }
     }
@@ -179,9 +181,13 @@ public final class MyriadFabric1211ClientMod implements ClientModInitializer {
                 WireMessage.UniversalCommand cmd = (WireMessage.UniversalCommand) msg;
                 UniversalClientController.DispatchOutcome res = controller.execute(mc, cmd.actionKind, cmd.payloadJson);
                 sendUniversalState(cmd.actionId, res.stateKind, MiniJson.stringify(res.payload));
-            } else if (msg instanceof WireMessage.SendChatOut && mc.getConnection() != null) {
+            } else if (msg instanceof WireMessage.SendChatOut) {
                 String text = ((WireMessage.SendChatOut) msg).message.replaceFirst("^\\[[^]]+\\]\\s*", "");
-                mc.getConnection().sendChat(text);
+                if (HeadlessRenderGate.shouldSkipWorldRender() && mc.getConnection() != null) {
+                    mc.getConnection().sendChat(text);
+                } else if (mc.player != null) {
+                    mc.player.displayClientMessage(Component.literal("Â§6[Myriad]Â§r " + text), false);
+                }
             }
         }
     }

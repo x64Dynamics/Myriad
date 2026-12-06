@@ -77,7 +77,7 @@ public final class UniversalClientController {
             lanDetector = new LanServerDetection.LanServerDetector(lanList);
             lanDetector.start();
         } catch (Exception e) {
-            MyriadFabric1211Mod.LOGGER.warn("Client LAN detector failed to start: {}", e.getMessage());
+            MyriadFabricMod.LOGGER.warn("Client LAN detector failed to start: {}", e.getMessage());
         }
     }
 
@@ -225,7 +225,7 @@ public final class UniversalClientController {
                     out.put("mode", "remote_server_command");
                     return new DispatchOutcome("action_result", out);
                 }
-                boolean ok = MyriadFabric1211Mod.despawnFakeBot(botName);
+                boolean ok = MyriadFabricMod.despawnFakeBot(botName);
                 Map<String, Object> out = new LinkedHashMap<>();
                 out.put("ok", ok);
                 out.put("name", botName);
@@ -610,7 +610,7 @@ public final class UniversalClientController {
         ServerData cur = mc.getCurrentServer();
         s.put("remote_server", cur != null ? cur.ip : "");
         s.put("remote_name", cur != null ? cur.name : "");
-        s.put("fake_players", MyriadFabric1211Mod.listBotNames());
+        s.put("fake_players", MyriadFabricMod.listBotNames());
         return s;
     }
 
@@ -800,7 +800,7 @@ public final class UniversalClientController {
                     spawnY = sy;
                 }
             }
-            MyriadFabric1211Mod.spawnFakeBot(srv, lvl, name, role, fx, spawnY, fz, fyaw, fpitch);
+            MyriadFabricMod.spawnFakeBot(srv, lvl, name, role, fx, spawnY, fz, fyaw, fpitch);
         });
 
         Map<String, Object> out = new LinkedHashMap<>();

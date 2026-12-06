@@ -23,7 +23,7 @@ tracing = "0.1"
 tracing-subscriber = { version = "0.3", features = ["env-filter", "fmt"] }
 axum = { version = "0.8", features = ["ws"] }
 tower-http = { version = "0.6", features = ["cors", "fs"] }
-rusqlite = "0.32"
+rusqlite = { version = "0.32", features = ["bundled"] }
 flate2 = "1.0"
 aes = "0.8"
 cfb8 = "0.8"

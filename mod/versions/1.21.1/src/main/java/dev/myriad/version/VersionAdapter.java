@@ -1,4 +1,4 @@
-package dev.myriad.versions.v1_21_1;
+package dev.myriad.version;
 
 import dev.myriad.shared.wire.WireTypes;
 import java.util.Collections;
@@ -8,7 +8,7 @@ import java.util.List;
  * Thin 1.21.1+ NeoForge/Fabric adapter mapping DataComponentMap (minecraft:container / enchantments)
  * and RecipeHolder records into shared WireTypes.
  */
-public final class V1_21_1Adapter {
+public final class VersionAdapter {
     public String getMinecraftVersion() {
         return "1.21.1";
     }

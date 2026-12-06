@@ -1,15 +1,15 @@
-package dev.myriad.versions;
+package dev.myriad.version;
 
 import static org.junit.jupiter.api.Assertions.*;
 
 import dev.myriad.shared.wire.WireTypes;
-import dev.myriad.versions.v1_7_10.V1_7_10Adapter;
+import dev.myriad.version.VersionAdapter;
 import org.junit.jupiter.api.Test;
 
-public class V1_7_10AdapterTest {
+public class VersionAdapterTest {
     @Test
     public void mapsLegacyNumericBlocksAndGtnhRecipes() {
-        V1_7_10Adapter a = new V1_7_10Adapter();
+        VersionAdapter a = new VersionAdapter();
         WireTypes.PaletteEntry ore = a.mapLegacyBlock(56, 0);
         assertEquals("minecraft:diamond_ore", ore.blockId);
         assertTrue((ore.traits & WireTypes.BlockTraits.ORE_FORTUNE) != 0);

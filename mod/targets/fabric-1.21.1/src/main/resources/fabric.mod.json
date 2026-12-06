@@ -8,8 +8,8 @@
   "license": "MIT",
   "environment": "*",
   "entrypoints": {
-    "main": ["dev.myriad.loader.fabric.live.MyriadFabric1211Mod"],
-    "client": ["dev.myriad.loader.fabric.live.MyriadFabric1211ClientMod"]
+    "main": ["dev.myriad.loader.fabric.live.MyriadFabricMod"],
+    "client": ["dev.myriad.loader.fabric.live.MyriadFabricClientMod"]
   },
   "mixins": ["myriad.mixins.json"],
   "depends": {

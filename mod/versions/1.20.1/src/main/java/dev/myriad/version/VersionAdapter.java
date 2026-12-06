@@ -1,4 +1,4 @@
-package dev.myriad.versions.v1_20_1;
+package dev.myriad.version;
 
 import dev.myriad.shared.wire.WireTypes;
 import java.util.Collections;
@@ -7,7 +7,7 @@ import java.util.List;
 /**
  * Thin 1.20.1 Forge/Fabric adapter supporting Create belts/shafts, Waystones, Mekanism, AE2, and Shulker NBT.
  */
-public final class V1_20_1Adapter {
+public final class VersionAdapter {
     public String getMinecraftVersion() {
         return "1.20.1";
     }

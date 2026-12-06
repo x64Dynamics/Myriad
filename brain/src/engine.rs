@@ -804,6 +804,28 @@ impl BrainEngine {
                     }
                 }
             }
+            IntentKind::Greeting => {
+                let speaker = parsed.target_bot.clone().or_else(|| {
+                    self.bots
+                        .iter()
+                        .find(|b| {
+                            b.body_kind != BodyKind::HumanClient
+                                && b.body_kind != BodyKind::ServerPlugin
+                        })
+                        .map(|b| b.bot_name.clone())
+                });
+                if let Some(bot_name) = speaker {
+                    replies.push(format!(
+                        "[{}] Hey {}! I'm online — tell me to 'come here', 'follow me', 'mine iron', 'sort chests', or 'my inventory is full'.",
+                        bot_name, sender
+                    ));
+                } else {
+                    replies.push(format!(
+                        "[Myriad] Hey {}! Spawn a bot with /myriad spawn Kyro, then tell it what to do.",
+                        sender
+                    ));
+                }
+            }
             IntentKind::HelpOrUnknown { raw } => {
                 replies.push(format!(
                     "[Myriad] Didn't match a deterministic command for '{}' (connect optional llm/ sidecar or try 'sort base chests', 'my inventory is full', 'compare strategies for iron').",
@@ -870,11 +892,24 @@ impl BrainEngine {
 
         for r in &replies {
             self.push_chat("Myriad", r, "negotiation");
+            let mut routed = false;
             for sender_tx in self.bot_senders.iter() {
                 if r.starts_with(&format!("[{}]", sender_tx.key())) {
                     let _ = sender_tx.value().send(WireMessage::SendChatOut {
                         message: r.clone(),
                     });
+                    routed = true;
+                }
+            }
+            if !routed {
+                for b in self.bots.iter() {
+                    if b.body_kind == BodyKind::ServerPlugin || b.body_kind == BodyKind::HumanClient {
+                        if let Some(tx) = self.bot_senders.get(&b.bot_name) {
+                            let _ = tx.send(WireMessage::SendChatOut {
+                                message: r.clone(),
+                            });
+                        }
+                    }
                 }
             }
         }

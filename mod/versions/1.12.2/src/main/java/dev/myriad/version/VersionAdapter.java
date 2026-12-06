@@ -1,4 +1,4 @@
-package dev.myriad.versions.v1_12_2;
+package dev.myriad.version;
 
 import dev.myriad.shared.wire.WireTypes;
 import java.util.Arrays;
@@ -7,7 +7,7 @@ import java.util.List;
 /**
  * Thin 1.12.2 Forge adapter mapping IBlockState properties and OreDictionary tags.
  */
-public final class V1_12_2Adapter {
+public final class VersionAdapter {
     public String getMinecraftVersion() {
         return "1.12.2";
     }

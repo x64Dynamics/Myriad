@@ -1,4 +1,4 @@
-package dev.myriad.versions.v1_7_10;
+package dev.myriad.version;
 
 import dev.myriad.shared.wire.WireTypes;
 import java.util.Collections;
@@ -10,7 +10,7 @@ import java.util.Map;
  * translates numeric blockId:meta + IInventory/ISidedInventory + GregTech MetaTileEntity metadata
  * into version-independent WireTypes for mod/shared/.
  */
-public final class V1_7_10Adapter {
+public final class VersionAdapter {
     private static final Map<Integer, String> LEGACY_ID_MAP = new HashMap<>();
 
     static {

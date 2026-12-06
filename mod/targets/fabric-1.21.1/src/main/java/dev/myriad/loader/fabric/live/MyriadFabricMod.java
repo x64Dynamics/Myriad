@@ -39,7 +39,7 @@ import java.util.concurrent.ConcurrentHashMap;
  * relays natural-language chat & recipe registries to the Rust Brain, and exposes
  * dynamic /myriad spawn|despawn|list|<prompt> commands.
  */
-public final class MyriadFabric1211Mod implements ModInitializer {
+public final class MyriadFabricMod implements ModInitializer {
     public static final Logger LOGGER = LoggerFactory.getLogger("myriad");
 
     private static final Map<String, MyriadFakeServerPlayer> ACTIVE_BOTS = new ConcurrentHashMap<>();
@@ -74,13 +74,13 @@ public final class MyriadFabric1211Mod implements ModInitializer {
                                             String name = StringArgumentType.getString(ctx, "name");
                                             boolean ok = despawnFakeBot(name);
                                             broadcast(ctx.getSource().getServer(),
-                                                    ok ? "§6[Myriad]§r Despawned " + name : "§c[Myriad]§r Unknown bot: " + name);
+                                                    ok ? "Â§6[Myriad]Â§r Despawned " + name : "Â§c[Myriad]Â§r Unknown bot: " + name);
                                             return ok ? 1 : 0;
                                         })))
                         .then(Commands.literal("list")
                                 .executes(ctx -> {
                                     broadcast(ctx.getSource().getServer(),
-                                            "§6[Myriad]§r Active FakePlayers: " + String.join(", ", ACTIVE_BOTS.keySet()));
+                                            "Â§6[Myriad]Â§r Active FakePlayers: " + String.join(", ", ACTIVE_BOTS.keySet()));
                                     return 1;
                                 }))
                         .then(Commands.argument("prompt", StringArgumentType.greedyString())
@@ -93,8 +93,11 @@ public final class MyriadFabric1211Mod implements ModInitializer {
                                     return 1;
                                 }))));
 
-        ServerMessageEvents.CHAT_MESSAGE.register((message, sender, params) ->
-                handlePlayerPrompt(sender.server, sender, message.decoratedContent().getString()));
+        ServerMessageEvents.CHAT_MESSAGE.register((message, sender, params) -> {
+            if (!(sender instanceof MyriadFakeServerPlayer)) {
+                handlePlayerPrompt(sender.server, sender, message.decoratedContent().getString());
+            }
+        });
     }
 
     private static String coordinatorBotId = "fabric-coord";
@@ -143,6 +146,9 @@ public final class MyriadFabric1211Mod implements ModInitializer {
             if (m == null) break;
             if (m instanceof WireMessage.UniversalCommand) {
                 handleCoordinatorCommand(server, (WireMessage.UniversalCommand) m);
+            } else if (m instanceof WireMessage.SendChatOut) {
+                String text = ((WireMessage.SendChatOut) m).message.replaceFirst("^\\[[^]]+\\]\\s*", "");
+                broadcast(server, "Â§6[Myriad]Â§r " + text);
             }
         }
         Iterator<Map.Entry<String, MyriadFakeServerPlayer>> it = ACTIVE_BOTS.entrySet().iterator();
@@ -212,7 +218,7 @@ public final class MyriadFabric1211Mod implements ModInitializer {
             yaw = 0f;
         }
         MyriadFakeServerPlayer spawned = spawnFakeBot(server, level, name, role, x, y, z, yaw, 0f);
-        broadcast(server, "§6[Myriad]§r Spawned FakePlayer §b" + spawned.getBotName() + "§r [" + role + "]");
+        broadcast(server, "Â§6[Myriad]Â§r Spawned FakePlayer Â§b" + spawned.getBotName() + "Â§r [" + role + "]");
         return 1;
     }
 
@@ -259,7 +265,6 @@ public final class MyriadFabric1211Mod implements ModInitializer {
     }
 
     private void handlePlayerPrompt(MinecraftServer server, ServerPlayer player, String prompt) {
-        broadcast(server, "§e<" + player.getName().getString() + ">§r " + prompt);
         for (MyriadFakeServerPlayer bot : ACTIVE_BOTS.values()) {
             bot.forwardChatToBrain(player, prompt);
             return;
