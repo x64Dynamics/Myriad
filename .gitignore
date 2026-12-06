@@ -41,7 +41,9 @@ out/
 *.jar
 *.war
 *.hprof
+!gradle/wrapper/*.jar
 !mod/gradle/wrapper/*.jar
+!**/gradle/wrapper/*.jar
 
 # Python
 .venv/

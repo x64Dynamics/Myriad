@@ -96,6 +96,22 @@ public final class MyriadFabric1211ClientMod implements ClientModInitializer {
             if (Boolean.parseBoolean(System.getProperty("myriad.autoStream", "true"))) {
                 mc.options.pauseOnLostFocus = false;
             }
+            String devAddr = System.getProperty("myriad.devServerAddr", "").trim();
+            if (!devAddr.isEmpty()) {
+                try {
+                    net.minecraft.client.multiplayer.ServerList list =
+                            new net.minecraft.client.multiplayer.ServerList(mc);
+                    list.load();
+                    if (list.get(devAddr) == null) {
+                        list.add(new net.minecraft.client.multiplayer.ServerData(
+                                "Myriad Local Dev Server",
+                                devAddr,
+                                net.minecraft.client.multiplayer.ServerData.Type.OTHER), false);
+                        list.save();
+                    }
+                } catch (Throwable ignored) {
+                }
+            }
         }
 
         if (botName == null) {

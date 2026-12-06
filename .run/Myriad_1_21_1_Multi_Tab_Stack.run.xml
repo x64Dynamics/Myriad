@@ -1,0 +1,9 @@
+<component name="ProjectRunConfigurationManager">
+  <configuration default="false" name="Myriad 1.21.1 — Multi-Tab Stack (Separate Consoles)" type="CompoundRunConfigurationType">
+    <toRun name="Myriad — Brain + Dashboard (:8080 / :9400)" type="GradleRunConfiguration" />
+    <toRun name="Myriad — Dashboard Vite HMR (:5173)" type="GradleRunConfiguration" />
+    <toRun name="Myriad 1.21.1 — Server Only (runServer)" type="GradleRunConfiguration" />
+    <toRun name="Myriad 1.21.1 — Client Only (runClient)" type="GradleRunConfiguration" />
+    <method v="2" />
+  </configuration>
+</component>

@@ -2,6 +2,7 @@ package dev.myriad.loader.fabric.live;
 
 import com.mojang.brigadier.arguments.StringArgumentType;
 import dev.myriad.shared.wire.BrainSocketClient;
+import dev.myriad.shared.wire.MiniJson;
 import dev.myriad.shared.wire.WireMessage;
 import dev.myriad.shared.wire.WireTypes;
 import net.fabricmc.api.ModInitializer;
@@ -24,8 +25,10 @@ import org.slf4j.LoggerFactory;
 
 import java.io.IOException;
 import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.Collections;
 import java.util.Iterator;
+import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.concurrent.ConcurrentHashMap;
@@ -94,19 +97,25 @@ public final class MyriadFabric1211Mod implements ModInitializer {
                 handlePlayerPrompt(sender.server, sender, message.decoratedContent().getString()));
     }
 
+    private static String coordinatorBotId = "fabric-coord";
+
     private void onServerStarted(MinecraftServer server) {
         activeServer = server;
         ACTIVE_BOTS.clear();
         recipesUploaded = false;
+
+        String defaultCoordId = server.isDedicatedServer() ? "fabric-coord" : "fabric-local-coord";
+        coordinatorBotId = System.getProperty("myriad.coordId", defaultCoordId);
+        String coordName = server.isDedicatedServer() ? "ServerCoord" : "LocalCoord";
 
         String host = System.getProperty("myriad.brainHost", "127.0.0.1");
         int port = Integer.getInteger("myriad.brainPort", 9400);
         try {
             coordinatorSocket = new BrainSocketClient(host, port);
             coordinatorSocket.connect(new WireMessage.Hello(
-                    "fabric-coord", "ServerCoord", WireTypes.BodyKind.SERVER_PLUGIN,
-                    "1.21.1", "fabric", "coordinator", Collections.singletonList("recipes")));
-            LOGGER.info("Myriad server coordinator connected to Brain at {}:{}", host, port);
+                    coordinatorBotId, coordName, WireTypes.BodyKind.SERVER_PLUGIN,
+                    "1.21.1", "fabric", "coordinator", Arrays.asList("recipes", "spawn_fake_player")));
+            LOGGER.info("Myriad server coordinator ({}) connected to Brain at {}:{}", coordName, host, port);
         } catch (IOException e) {
             LOGGER.warn("Myriad server coordinator could not reach Brain at {}:{} ({})", host, port, e.getMessage());
         }
@@ -129,6 +138,13 @@ public final class MyriadFabric1211Mod implements ModInitializer {
             recipesUploaded = true;
             uploadRecipesSample(server);
         }
+        while (coordinatorSocket != null && coordinatorSocket.isConnected()) {
+            WireMessage.Msg m = coordinatorSocket.poll();
+            if (m == null) break;
+            if (m instanceof WireMessage.UniversalCommand) {
+                handleCoordinatorCommand(server, (WireMessage.UniversalCommand) m);
+            }
+        }
         Iterator<Map.Entry<String, MyriadFakeServerPlayer>> it = ACTIVE_BOTS.entrySet().iterator();
         while (it.hasNext()) {
             Map.Entry<String, MyriadFakeServerPlayer> entry = it.next();
@@ -137,6 +153,41 @@ public final class MyriadFabric1211Mod implements ModInitializer {
                 it.remove();
                 bot.cleanupDespawn();
             }
+        }
+    }
+
+    private void handleCoordinatorCommand(MinecraftServer server, WireMessage.UniversalCommand cmd) {
+        Map<String, Object> p = MiniJson.parseObject(cmd.payloadJson);
+        Map<String, Object> out = new LinkedHashMap<>();
+        if ("session.spawn_fake_player".equals(cmd.actionKind)) {
+            String name = MiniJson.getString(p, "name", "Kyro");
+            String role = MiniJson.getString(p, "role", "all_in_one");
+            ServerPlayer requester = null;
+            for (ServerPlayer sp : server.getPlayerList().getPlayers()) {
+                if (!(sp instanceof MyriadFakeServerPlayer)) {
+                    requester = sp;
+                    break;
+                }
+            }
+            executeSpawn(server, requester, name, role);
+            out.put("ok", true);
+            out.put("name", name);
+            out.put("role", role);
+        } else if ("session.despawn_fake_player".equals(cmd.actionKind)) {
+            String name = MiniJson.getString(p, "name", "");
+            boolean ok = despawnFakeBot(name);
+            out.put("ok", ok);
+            out.put("name", name);
+        } else {
+            out.put("ok", false);
+            out.put("error", "Unknown coordinator command: " + cmd.actionKind);
+        }
+        try {
+            if (coordinatorSocket != null && coordinatorSocket.isConnected()) {
+                coordinatorSocket.send(new WireMessage.UniversalState(
+                        coordinatorBotId, cmd.actionId, "action_result", MiniJson.stringify(out)));
+            }
+        } catch (IOException ignored) {
         }
     }
 

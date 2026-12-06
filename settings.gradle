@@ -1,0 +1,4 @@
+rootProject.name = 'myriad'
+
+includeBuild('mod')
+includeBuild('mod/targets/fabric-1.21.1')

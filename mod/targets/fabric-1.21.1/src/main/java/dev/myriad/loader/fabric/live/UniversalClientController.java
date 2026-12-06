@@ -213,6 +213,18 @@ public final class UniversalClientController {
                 return handleSpawnFakePlayer(mc, p);
             } else if ("session.despawn_fake_player".equals(actionKind)) {
                 String botName = MiniJson.getString(p, "name", "");
+                if (mc.getSingleplayerServer() == null && mc.getConnection() != null && !botName.isEmpty()) {
+                    mc.tell(() -> {
+                        if (mc.getConnection() != null) {
+                            mc.getConnection().sendCommand("myriad despawn " + botName);
+                        }
+                    });
+                    Map<String, Object> out = new LinkedHashMap<>();
+                    out.put("ok", true);
+                    out.put("name", botName);
+                    out.put("mode", "remote_server_command");
+                    return new DispatchOutcome("action_result", out);
+                }
                 boolean ok = MyriadFabric1211Mod.despawnFakeBot(botName);
                 Map<String, Object> out = new LinkedHashMap<>();
                 out.put("ok", ok);
@@ -733,15 +745,28 @@ public final class UniversalClientController {
     }
 
     private DispatchOutcome handleSpawnFakePlayer(Minecraft mc, Map<String, Object> p) {
-        IntegratedServer srv = mc.getSingleplayerServer();
-        if (srv == null) {
-            Map<String, Object> err = new LinkedHashMap<>();
-            err.put("ok", false);
-            err.put("error", "FakePlayer spawning requires an active singleplayer integrated server");
-            return new DispatchOutcome("action_result", err);
-        }
         final String name = MiniJson.getString(p, "name", "Kyro");
         final String role = MiniJson.getString(p, "role", "all_in_one");
+        IntegratedServer srv = mc.getSingleplayerServer();
+        if (srv == null) {
+            if (mc.getConnection() != null) {
+                mc.tell(() -> {
+                    if (mc.getConnection() != null) {
+                        mc.getConnection().sendCommand("myriad spawn " + name + " " + role);
+                    }
+                });
+                Map<String, Object> out = new LinkedHashMap<>();
+                out.put("ok", true);
+                out.put("name", name);
+                out.put("role", role);
+                out.put("mode", "remote_server_command");
+                return new DispatchOutcome("action_result", out);
+            }
+            Map<String, Object> err = new LinkedHashMap<>();
+            err.put("ok", false);
+            err.put("error", "FakePlayer spawning requires an active singleplayer integrated server or multiplayer server connection");
+            return new DispatchOutcome("action_result", err);
+        }
         double defX = 0.5;
         double defY = 64.0;
         double defZ = 0.5;
