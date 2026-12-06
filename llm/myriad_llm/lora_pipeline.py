@@ -69,6 +69,29 @@ output_dir: {out / 'checkpoints'}
     cfg_path = out / "axolotl_lora.yml"
     cfg_path.write_text(axolotl_cfg, encoding="utf-8")
 
+    modelfile_path = out / "Modelfile"
+    modelfile_path.write_text(
+        f"""FROM {base_model}
+SYSTEM "{SYSTEM_PROMPT}"
+PARAMETER temperature 0.1
+PARAMETER num_ctx 2048
+# After QLoRA merge/GGUF export, replace FROM above with ./myriad-nlu-q4_k_m.gguf
+""",
+        encoding="utf-8",
+    )
+
+    register_sh = out / "register_ollama.sh"
+    register_sh.write_text(
+        """#!/usr/bin/env bash
+set -euo pipefail
+# 1. Train LoRA: accelerate launch -m axolotl.cli.train axolotl_lora.yml
+# 2. Convert merged weights to GGUF and register into local Ollama:
+ollama create myriad-nlu -f Modelfile
+""",
+        encoding="utf-8",
+    )
+    register_sh.chmod(0o755)
+
     return LoraExportResponse(
         train_jsonl_path=str(train_path),
         val_jsonl_path=str(val_path),

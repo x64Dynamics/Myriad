@@ -1,6 +1,6 @@
 name: Myriad
 version: 0.1.0
-main: dev.myriad.plugins.folia.FoliaPluginBridge
+main: dev.myriad.plugins.folia.FoliaMyriadPlugin
 api-version: '1.21'
 folia-supported: true
 description: Project Myriad Folia Regionized Brain Bridge

@@ -1,19 +1,22 @@
 use crate::bridges::llm_client::{IntentFallbackRequest, LlmSidecarClient};
+use crate::bridges::messaging::{AlertMessage, MessagingBridge};
 use crate::cnp::{
     run_contract_negotiation, BotBidSnapshot, Contract, ContractKind, ContractStatus,
     NegotiationOutcome,
 };
 use crate::domains::inventory_qol::{infer_category, infer_mod_id, plan_nested_storage_overflow};
+use crate::htn::{step_htn_plan, HtnPlan};
 use crate::locks::ResourceLockManager;
 use crate::memory::{
-    DeathBeaconRecord, MemoryStore, StockRuleRecord, StorageEntryRecord, ZoneRecord,
+    DeathBeaconRecord, MemoryStore, PendingApprovalRecord, StockRuleRecord, StorageEntryRecord,
+    ZoneRecord,
 };
 use crate::modpack::autopilot::IdleAutopilot;
 use crate::modpack::recipe_graph::RecipeGraph;
 use crate::modpack::strategy::{ModpackStateSnapshot, RankedStrategy, StrategyEvaluator};
 use crate::nlu::{IntentKind, OfflineNlu, ParsedIntent};
 use crate::roles::{BotRoleProfile, SkillDomain};
-use crate::safety::SafetyConfig;
+use crate::safety::{SafetyConfig, SafetyVerdict};
 use crate::spawner::BotSpawner;
 use dashmap::DashMap;
 use myriad_nav::{plan_path, GoalBlock, GoalNear, NavCapabilities, NavPlanConfig, ProtectedZone, VoxelWorldCache};
@@ -93,6 +96,8 @@ pub struct DashboardSnapshot {
     pub loaded_sections: usize,
     pub autonomy_profile: String,
     pub lan_worlds: Vec<LanWorldEntry>,
+    pub htn_plans: Vec<HtnPlan>,
+    pub pending_approvals: Vec<PendingApprovalRecord>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -117,6 +122,9 @@ pub struct BrainEngine {
     pub universal_states: DashMap<String, UniversalBotStateSnapshot>,
     pub video_frames: DashMap<String, CachedVideoFrame>,
     pub pending_acks: DashMap<u64, oneshot::Sender<serde_json::Value>>,
+    pub htn_plans: DashMap<String, HtnPlan>,
+    pub pending_approvals: DashMap<String, PendingApprovalRecord>,
+    pub messaging_bridges: RwLock<Vec<Arc<dyn MessagingBridge>>>,
     pub spawner: Arc<BotSpawner>,
     pub wire_addr_advertised: RwLock<String>,
     pub contracts: RwLock<Vec<Contract>>,
@@ -154,6 +162,9 @@ impl BrainEngine {
             universal_states: DashMap::new(),
             video_frames: DashMap::new(),
             pending_acks: DashMap::new(),
+            htn_plans: DashMap::new(),
+            pending_approvals: DashMap::new(),
+            messaging_bridges: RwLock::new(Vec::new()),
             spawner: Arc::new(BotSpawner::default()),
             wire_addr_advertised: RwLock::new("127.0.0.1:9400".to_string()),
             contracts: RwLock::new(Vec::new()),
@@ -177,7 +188,24 @@ impl BrainEngine {
                 }
             }
         }
+        // Reload active multi-stage HTN plans & pending safety approvals across restarts
+        if let Ok(plan_jsons) = engine.memory.list_active_htn_plans() {
+            for pj in plan_jsons {
+                if let Ok(plan) = serde_json::from_str::<HtnPlan>(&pj) {
+                    engine.htn_plans.insert(plan.plan_id.clone(), plan);
+                }
+            }
+        }
+        if let Ok(approvals) = engine.memory.list_pending_approvals() {
+            for ap in approvals {
+                engine.pending_approvals.insert(ap.approval_id.clone(), ap);
+            }
+        }
         engine
+    }
+
+    pub fn add_messaging_bridge(&self, bridge: Arc<dyn MessagingBridge>) {
+        self.messaging_bridges.write().push(bridge);
     }
 
     pub fn set_llm_sidecar(&self, url: Option<String>) {
@@ -748,6 +776,34 @@ impl BrainEngine {
                     qty, item
                 ));
             }
+            IntentKind::ApproveAction {
+                approval_id,
+                approved,
+            } => {
+                if approval_id == "all" {
+                    let ids: Vec<String> = self
+                        .pending_approvals
+                        .iter()
+                        .filter(|e| e.status == "pending")
+                        .map(|e| e.approval_id.clone())
+                        .collect();
+                    if ids.is_empty() {
+                        replies.push("[Safety Gate] No pending approvals in queue.".into());
+                    } else {
+                        for aid in ids {
+                            match self.resolve_approval(&aid, *approved, sender) {
+                                Ok(msg) => replies.push(msg),
+                                Err(e) => replies.push(format!("[Safety Gate] {e}")),
+                            }
+                        }
+                    }
+                } else {
+                    match self.resolve_approval(approval_id, *approved, sender) {
+                        Ok(msg) => replies.push(msg),
+                        Err(e) => replies.push(format!("[Safety Gate] {e}")),
+                    }
+                }
+            }
             IntentKind::HelpOrUnknown { raw } => {
                 replies.push(format!(
                     "[Myriad] Didn't match a deterministic command for '{}' (connect optional llm/ sidecar or try 'sort base chests', 'my inventory is full', 'compare strategies for iron').",
@@ -755,12 +811,59 @@ impl BrainEngine {
                 ));
             }
             _ => {
-                if let Some(contract) = self.contract_from_intent(sender, &parsed, sender_pos, dimension) {
-                    let outcome = self.dispatch_contract(contract);
-                    for ann in &outcome.chat_announcements {
-                        replies.push(ann.clone());
+                if let Some(mut contract) = self.contract_from_intent(sender, &parsed, sender_pos, dimension) {
+                    // Check rare item safety approval gate for rare crafts / builds
+                    let safety_gate = if let IntentKind::CraftItem { item, qty } = &parsed.intent {
+                        match self.safety.read().check_material_spend(item, *qty, false) {
+                            SafetyVerdict::RequiresPlayerApproval(reason) => {
+                                Some((item.clone(), *qty, reason))
+                            }
+                            _ => None,
+                        }
+                    } else {
+                        None
+                    };
+                    if let Some((item_id, qty, reason)) = safety_gate {
+                        contract.status = ContractStatus::BlockedSafety;
+                        let aid = format!("apr-{}", self.next_seq());
+                        let rec = PendingApprovalRecord {
+                            approval_id: aid.clone(),
+                            requester: sender.to_string(),
+                            action_summary: contract.title.clone(),
+                            item_id,
+                            qty,
+                            contract_json: serde_json::to_string(&contract).unwrap_or_default(),
+                            status: "pending".into(),
+                            created_at_ms: Self::now_ms(),
+                        };
+                        let _ = self.memory.upsert_pending_approval(&rec);
+                        self.pending_approvals.insert(aid.clone(), rec.clone());
+                        self.contracts.write().push(contract);
+                        let bridges = self.messaging_bridges.read().clone();
+                        if !bridges.is_empty() {
+                            let alert = AlertMessage {
+                                severity: "warning".into(),
+                                title: format!("Safety Approval Required ({})", aid),
+                                body: format!("{}\nReply 'approve {}' or click Approve in Dashboard.", reason, aid),
+                            };
+                            tokio::spawn(async move {
+                                for br in bridges {
+                                    let _ = br.send_alert(&alert).await;
+                                }
+                            });
+                        }
+                        replies.push(format!(
+                            "[Safety Gate] Approval #{} required: {}. Click Approve on Dashboard or send 'approve {}'.",
+                            aid, reason, aid
+                        ));
+                        let _ = self.events_tx.send("approvals".to_string());
+                    } else {
+                        let outcome = self.dispatch_contract(contract);
+                        for ann in &outcome.chat_announcements {
+                            replies.push(ann.clone());
+                        }
+                        negotiation = Some(outcome);
                     }
-                    negotiation = Some(outcome);
                 }
             }
         }
@@ -782,6 +885,48 @@ impl BrainEngine {
             ranked_strategies,
             replies,
         }
+    }
+
+    pub fn resolve_approval(&self, approval_id: &str, approved: bool, actor: &str) -> anyhow::Result<String> {
+        let mut entry = self
+            .pending_approvals
+            .get_mut(approval_id)
+            .ok_or_else(|| anyhow::anyhow!("Unknown approval id '{}'", approval_id))?;
+        if entry.status != "pending" {
+            return Ok(format!(
+                "[Safety Gate] Approval #{} already resolved as '{}'.",
+                approval_id, entry.status
+            ));
+        }
+        let next_status = if approved { "approved" } else { "denied" };
+        entry.status = next_status.to_string();
+        let summary = entry.action_summary.clone();
+        let contract_json = entry.contract_json.clone();
+        drop(entry);
+
+        let _ = self.memory.resolve_pending_approval_db(approval_id, next_status);
+        let _ = self.memory.log_audit(actor, "safety_approval", &format!("{}: {}", approval_id, next_status), Self::now_ms());
+
+        let msg = if approved {
+            if let Ok(mut contract) = serde_json::from_str::<Contract>(&contract_json) {
+                contract.status = ContractStatus::Open;
+                let out = self.dispatch_contract(contract);
+                format!(
+                    "[Safety Gate] Approved #{} ('{}') by {} -> dispatched (winner: {}).",
+                    approval_id,
+                    summary,
+                    actor,
+                    out.winner.as_deref().unwrap_or("queued")
+                )
+            } else {
+                format!("[Safety Gate] Approved #{} ('{}') by {}.", approval_id, summary, actor)
+            }
+        } else {
+            format!("[Safety Gate] Denied #{} ('{}') by {}.", approval_id, summary, actor)
+        };
+        self.push_chat("Myriad", &msg, "alert");
+        let _ = self.events_tx.send("approvals".to_string());
+        Ok(msg)
     }
 
     pub fn dispatch_contract(&self, mut contract: Contract) -> NegotiationOutcome {
@@ -811,7 +956,13 @@ impl BrainEngine {
             contract.status = ContractStatus::Assigned;
             contract.assigned_bot = Some(winner_name.clone());
 
-            // Plan 3D MyriadNav path & stream waypoints to winner bot
+            let base_chest = self
+                .memory
+                .search_storage("")
+                .ok()
+                .and_then(|v| v.first().map(|s| s.pos));
+
+            // Plan 3D MyriadNav path, compile persistent multi-stage HtnPlan, & stream waypoints to winner bot
             if let Some(mut bot) = self.bots.get_mut(winner_name) {
                 bot.active_task = Some(contract.title.clone());
                 bot.active_priority = contract.priority;
@@ -838,6 +989,19 @@ impl BrainEngine {
                 );
                 bot.active_waypoints = plan.waypoints.clone();
 
+                let htn = HtnPlan::compile_from_contract(&contract, &bot, base_chest, Self::now_ms());
+                if let Ok(pj) = serde_json::to_string(&htn) {
+                    let _ = self.memory.upsert_htn_plan(
+                        &htn.plan_id,
+                        &htn.contract_id,
+                        &htn.bot_name,
+                        &pj,
+                        &htn.status,
+                        htn.updated_at_ms,
+                    );
+                }
+                self.htn_plans.insert(htn.plan_id.clone(), htn);
+
                 if let Some(tx) = self.bot_senders.get(winner_name) {
                     let _ = tx.send(WireMessage::SetWaypointPath {
                         path_id: self.next_seq(),
@@ -854,6 +1018,86 @@ impl BrainEngine {
         self.contracts.write().push(contract);
         let _ = self.events_tx.send("contracts".to_string());
         outcome
+    }
+
+    pub fn step_all_htn_plans(&self) {
+        let base_chest = self
+            .memory
+            .search_storage("")
+            .ok()
+            .and_then(|v| v.first().map(|s| s.pos));
+        let now = Self::now_ms();
+        let mut plan_ids: Vec<String> = self
+            .htn_plans
+            .iter()
+            .filter(|e| e.status == "running")
+            .map(|e| e.plan_id.clone())
+            .collect();
+        plan_ids.sort();
+
+        for pid in plan_ids {
+            let Some(mut plan_ref) = self.htn_plans.get_mut(&pid) else {
+                continue;
+            };
+            let bot_opt = self.bots.get(&plan_ref.bot_name).map(|b| b.clone());
+            let Some(bot_state) = bot_opt else {
+                continue;
+            };
+            if bot_state.paused {
+                continue;
+            }
+            let mut seq_gen = || self.next_seq();
+            let (wires, completed) = step_htn_plan(
+                plan_ref.value_mut(),
+                &bot_state,
+                &self.world,
+                base_chest,
+                &mut seq_gen,
+                now,
+            );
+
+            let bot_name = plan_ref.bot_name.clone();
+            let contract_id = plan_ref.contract_id.clone();
+            let status = plan_ref.status.clone();
+            let plan_json = serde_json::to_string(plan_ref.value()).unwrap_or_default();
+            drop(plan_ref);
+
+            if let Some(tx) = self.bot_senders.get(&bot_name) {
+                for w in wires {
+                    if let WireMessage::SendChatOut { ref message } = w {
+                        self.push_chat(&bot_name, message, "bot");
+                    }
+                    let _ = tx.send(w);
+                }
+            }
+
+            let _ = self.memory.upsert_htn_plan(
+                &pid,
+                &contract_id,
+                &bot_name,
+                &plan_json,
+                &status,
+                now,
+            );
+
+            if completed {
+                if let Some(mut bot) = self.bots.get_mut(&bot_name) {
+                    if bot.active_task.as_deref() == Some(
+                        self.htn_plans.get(&pid).map(|p| p.title.clone()).unwrap_or_default().as_str()
+                    ) || bot.active_waypoints.is_empty() {
+                        bot.active_task = None;
+                        bot.active_priority = 0;
+                    }
+                }
+                {
+                    let mut guard = self.contracts.write();
+                    if let Some(c) = guard.iter_mut().find(|c| c.id == contract_id) {
+                        c.status = ContractStatus::Completed;
+                    }
+                }
+                let _ = self.events_tx.send("contracts".to_string());
+            }
+        }
     }
 
     pub fn evaluate_and_dispatch_autopilot(&self) -> usize {
@@ -1001,6 +1245,11 @@ impl BrainEngine {
         let loaded_sections = self.world.section_count();
         let autonomy_profile = self.safety.read().profile.as_str().to_string();
         let lan_worlds = self.spawner.list_lan_worlds(Self::now_ms());
+        let mut htn_plans: Vec<HtnPlan> = self.htn_plans.iter().map(|h| h.clone()).collect();
+        htn_plans.sort_by(|a, b| b.updated_at_ms.cmp(&a.updated_at_ms));
+        let mut pending_approvals: Vec<PendingApprovalRecord> =
+            self.pending_approvals.iter().map(|a| a.clone()).collect();
+        pending_approvals.sort_by(|a, b| b.created_at_ms.cmp(&a.created_at_ms));
 
         DashboardSnapshot {
             bots,
@@ -1013,6 +1262,8 @@ impl BrainEngine {
             loaded_sections,
             autonomy_profile,
             lan_worlds,
+            htn_plans,
+            pending_approvals,
         }
     }
 

@@ -1,14 +1,21 @@
 package dev.myriad.loader.neoforge;
 
 import dev.myriad.shared.spi.MyriadPlatforms;
+import dev.myriad.shared.wire.BrainSocketClient;
+import dev.myriad.shared.wire.MiniJson;
+import dev.myriad.shared.wire.WireMessage;
 import dev.myriad.shared.wire.WireTypes;
+import java.io.IOException;
 import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.Collections;
+import java.util.LinkedHashMap;
 import java.util.List;
+import java.util.Map;
 
 /**
- * Thin NeoForge 1.21.1+ adapter implementing BlockCapability scanners (ItemHandler, FluidHandler,
- * EnergyStorage), Server Fake Players, and Headless Modded Client mode.
+ * Shared NeoForge 1.21.1+ adapter implementing BlockCapability scanners (ItemHandler, FluidHandler,
+ * EnergyStorage), Server Fake Players, BrainSocketClient lifecycle, and Headless Modded Client mode.
  */
 public final class NeoForgeModEntry implements
         MyriadPlatforms.FakePlayerPlatform,
@@ -17,6 +24,7 @@ public final class NeoForgeModEntry implements
 
     private final List<String> fakePlayers = new ArrayList<>();
     private boolean renderStripped = false;
+    private BrainSocketClient wireClient;
 
     @Override
     public boolean spawnFakePlayer(String name, WireTypes.Vec3d pos) {
@@ -59,10 +67,58 @@ public final class NeoForgeModEntry implements
 
     @Override
     public List<String> detectInstalledIntegrations() {
-        return Collections.emptyList();
+        List<String> found = new ArrayList<>();
+        String[] probes = new String[] {
+                "mezz.jei.api.IModPlugin",
+                "dev.ftb.mods.ftbquests.api.FTBQuestsAPI",
+                "mekanism.api.MekanismAPI",
+                "appeng.api.networking.IGridNode"
+        };
+        for (String cls : probes) {
+            try {
+                Class.forName(cls, false, NeoForgeModEntry.class.getClassLoader());
+                found.add(cls);
+            } catch (ClassNotFoundException ignored) {
+            }
+        }
+        return found;
+    }
+
+    public synchronized void connectBrain(String host, int port, String botId, String botName) throws IOException {
+        BrainSocketClient next = new BrainSocketClient(host, port);
+        next.connect(new WireMessage.Hello(
+                botId,
+                botName,
+                WireTypes.BodyKind.HEADLESS_MODDED_CLIENT,
+                getMinecraftVersion(),
+                getLoaderName(),
+                "all_in_one",
+                Arrays.asList("universal", "neoforge_caps", "data_components")));
+        this.wireClient = next;
+    }
+
+    public String handleUniversalAction(String actionKind, String payloadJson) {
+        Map<String, Object> out = new LinkedHashMap<>();
+        out.put("loader", getLoaderName());
+        out.put("mc_version", getMinecraftVersion());
+        if ("modpack.inspect".equals(actionKind)) {
+            out.put("integrations", detectInstalledIntegrations());
+            out.put("ok", true);
+        } else if ("settings.get".equals(actionKind)) {
+            out.put("headlessNoRender", renderStripped || isHeadlessRequested());
+            out.put("ok", true);
+        } else {
+            out.put("action_kind", actionKind);
+            out.put("ok", true);
+        }
+        return MiniJson.stringify(out);
     }
 
     public boolean isRenderStripped() {
         return renderStripped;
+    }
+
+    public boolean isBrainConnected() {
+        return wireClient != null && wireClient.isConnected();
     }
 }

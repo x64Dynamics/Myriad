@@ -16,3 +16,6 @@ cfb8.workspace = true
 cipher.workspace = true
 uuid.workspace = true
 parking_lot.workspace = true
+reqwest.workspace = true
+hex.workspace = true
+

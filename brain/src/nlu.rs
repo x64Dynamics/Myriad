@@ -24,6 +24,7 @@ pub enum IntentKind {
     PauseBot,
     ResumeBot,
     StatusReport,
+    ApproveAction { approval_id: String, approved: bool },
     HelpOrUnknown { raw: String },
 }
 
@@ -53,6 +54,9 @@ impl OfflineNlu {
             ("minecraft:torch".into(), vec!["torch", "torches"].into_iter().map(String::from).collect()),
             ("minecraft:diamond".into(), vec!["diamond", "diamonds"].into_iter().map(String::from).collect()),
             ("minecraft:diamond_ore".into(), vec!["diamond ore", "diamonds ore"].into_iter().map(String::from).collect()),
+            ("minecraft:nether_star".into(), vec!["nether star", "nether stars"].into_iter().map(String::from).collect()),
+            ("minecraft:beacon".into(), vec!["beacon", "beacons"].into_iter().map(String::from).collect()),
+            ("minecraft:netherite_ingot".into(), vec!["netherite", "netherite ingot", "netherite ingots"].into_iter().map(String::from).collect()),
             ("minecraft:iron_ingot".into(), vec!["iron", "iron ingot", "iron ingots"].into_iter().map(String::from).collect()),
             ("minecraft:coal".into(), vec!["coal", "fuel"].into_iter().map(String::from).collect()),
             ("minecraft:cobblestone".into(), vec!["cobble", "cobblestone"].into_iter().map(String::from).collect()),
@@ -98,6 +102,27 @@ impl OfflineNlu {
         let qty = self.extract_quantity(&cleaned, &tokens);
         let item = self.extract_item(&cleaned);
         let coords = self.extract_coords(&tokens);
+
+        // 0. Safety Gate Approvals (/approve <id> | deny <id>)
+        if let Some(first) = tokens.first().copied() {
+            if first == "approve" || first == "deny" || first == "reject" {
+                let approved = first == "approve";
+                let approval_id = tokens
+                    .get(1)
+                    .map(|s| (*s).trim_start_matches('#').to_string())
+                    .unwrap_or_else(|| "all".to_string());
+                return ParsedIntent {
+                    intent: IntentKind::ApproveAction {
+                        approval_id,
+                        approved,
+                    },
+                    confidence: 0.99,
+                    target_bot: None,
+                    raw_text: raw.to_string(),
+                    trace_tags: vec!["safety".into(), "approval".into()],
+                };
+            }
+        }
 
         // 1. Player inventory full / loot pickup
         if cleaned.contains("inventory is full")

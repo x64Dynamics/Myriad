@@ -4,7 +4,7 @@ use crate::memory::{StockRuleRecord, ZoneRecord};
 use crate::modpack::strategy::{RankedStrategy, StrategyEvaluator};
 use crate::roles::BotRoleProfile;
 use anyhow::Result;
-use axum::body::Body;
+use axum::body::{Body, Bytes};
 use axum::extract::ws::{Message, WebSocket, WebSocketUpgrade};
 use axum::extract::{Path, Query, State};
 use axum::http::{header, StatusCode};
@@ -184,10 +184,27 @@ fn default_mc_version() -> String {
     "1.21.1".to_string()
 }
 
+#[derive(Debug, Deserialize)]
+pub struct ResolveApprovalRequest {
+    pub approved: bool,
+    pub actor: Option<String>,
+}
+
+#[derive(Debug, Deserialize)]
+pub struct InboundIntegrationRequest {
+    pub channel: Option<String>,
+    pub sender: Option<String>,
+    pub text: String,
+    pub dispatch: Option<bool>,
+}
+
 pub fn build_http_router(engine: Arc<BrainEngine>, dashboard_dist: Option<PathBuf>) -> Router {
     let api = Router::new()
         .route("/api/status", get(get_status))
         .route("/api/command", post(post_command))
+        .route("/api/approvals/{id}/resolve", post(post_resolve_approval))
+        .route("/api/voice/transcribe", post(post_voice_transcribe))
+        .route("/api/integrations/inbound", post(post_inbound_integration))
         .route("/api/bots/spawn-protocol", post(post_spawn_protocol_bot))
         .route("/api/bots/{name}/role", post(post_bot_role))
         .route("/api/bots/{name}/control", post(post_bot_control))
@@ -587,3 +604,136 @@ async fn handle_ws(mut socket: WebSocket, engine: Arc<BrainEngine>) {
         }
     }
 }
+
+async fn post_resolve_approval(
+    State(engine): State<Arc<BrainEngine>>,
+    Path(id): Path<String>,
+    Json(req): Json<ResolveApprovalRequest>,
+) -> Response {
+    let actor = req.actor.unwrap_or_else(|| "DashboardPlayer".to_string());
+    match engine.resolve_approval(&id, req.approved, &actor) {
+        Ok(msg) => (
+            StatusCode::OK,
+            Json(serde_json::json!({
+                "ok": true,
+                "approval_id": id,
+                "approved": req.approved,
+                "message": msg
+            })),
+        )
+            .into_response(),
+        Err(e) => (
+            StatusCode::NOT_FOUND,
+            Json(serde_json::json!({ "ok": false, "error": e.to_string() })),
+        )
+            .into_response(),
+    }
+}
+
+async fn post_voice_transcribe(
+    State(engine): State<Arc<BrainEngine>>,
+    body: Bytes,
+) -> Response {
+    // Support either JSON payload { audio_base64?, transcript_hint?, filename?, dispatch? } or raw audio bytes
+    let mut audio_bytes = body.to_vec();
+    let mut filename = "voice.webm".to_string();
+    let mut hint: Option<String> = None;
+    let mut dispatch = false;
+
+    if body.first().copied() == Some(b'{') {
+        if let Ok(val) = serde_json::from_slice::<serde_json::Value>(&body) {
+            if let Some(f) = val.get("filename").and_then(|v| v.as_str()) {
+                filename = f.to_string();
+            }
+            if let Some(h) = val.get("transcript_hint").and_then(|v| v.as_str()) {
+                hint = Some(h.to_string());
+            }
+            dispatch = val.get("dispatch").and_then(|v| v.as_bool()).unwrap_or(false);
+            if let Some(b64) = val.get("audio_base64").and_then(|v| v.as_str()) {
+                let cleaned = b64.split(',').last().unwrap_or(b64);
+                audio_bytes = decode_base64_simple(cleaned);
+            }
+        }
+    }
+
+    let sidecar = engine.llm_sidecar.read().clone();
+    if let Some(client) = sidecar {
+        if let Ok(stt) = client.transcribe_voice(audio_bytes.clone(), &filename).await {
+            if dispatch && !stt.transcript.trim().is_empty() {
+                let _ = engine
+                    .process_command("VoicePlayer", &stt.transcript, None, "minecraft:overworld")
+                    .await;
+            }
+            return (
+                StatusCode::OK,
+                Json(serde_json::json!({
+                    "ok": true,
+                    "transcript": stt.transcript,
+                    "engine": stt.engine,
+                })),
+            )
+                .into_response();
+        }
+    }
+
+    let fallback_text = hint.unwrap_or_else(|| {
+        if audio_bytes.is_empty() {
+            String::new()
+        } else {
+            "status".to_string()
+        }
+    });
+    if dispatch && !fallback_text.is_empty() {
+        let _ = engine
+            .process_command("VoicePlayer", &fallback_text, None, "minecraft:overworld")
+            .await;
+    }
+    (
+        StatusCode::OK,
+        Json(serde_json::json!({
+            "ok": true,
+            "transcript": fallback_text,
+            "engine": "brain_fallback",
+            "sidecar_configured": engine.llm_sidecar.read().is_some(),
+        })),
+    )
+        .into_response()
+}
+
+async fn post_inbound_integration(
+    State(engine): State<Arc<BrainEngine>>,
+    Json(req): Json<InboundIntegrationRequest>,
+) -> Json<CommandResponse> {
+    let channel = req.channel.unwrap_or_else(|| "discord".into());
+    let sender = format!("{}:{}", channel, req.sender.unwrap_or_else(|| "User".into()));
+    Json(
+        engine
+            .process_command(&sender, &req.text, None, "minecraft:overworld")
+            .await,
+    )
+}
+
+fn decode_base64_simple(input: &str) -> Vec<u8> {
+    let mut out = Vec::new();
+    let mut val = 0u32;
+    let mut bits = -8i32;
+    for &b in input.as_bytes() {
+        let d = match b {
+            b'A'..=b'Z' => (b - b'A') as i32,
+            b'a'..=b'z' => (b - b'a' + 26) as i32,
+            b'0'..=b'9' => (b - b'0' + 52) as i32,
+            b'+' => 62,
+            b'/' => 63,
+            b'=' => break,
+            _ => continue,
+        };
+        val = (val << 6) | (d as u32);
+        bits += 6;
+        if bits >= 0 {
+            out.push(((val >> bits) & 0xFF) as u8);
+            bits -= 8;
+        }
+    }
+    out
+}
+

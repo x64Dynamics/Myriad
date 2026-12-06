@@ -1,5 +1,6 @@
 package dev.myriad.loader.fabric.live;
 
+import dev.myriad.shared.qol.ChestSortPlanner;
 import dev.myriad.shared.wire.BrainSocketClient;
 import dev.myriad.shared.wire.MiniJson;
 import dev.myriad.shared.wire.WireMessage;
@@ -7,8 +8,15 @@ import dev.myriad.shared.wire.WireTypes;
 import net.fabricmc.api.ClientModInitializer;
 import net.fabricmc.fabric.api.client.event.lifecycle.v1.ClientTickEvents;
 import net.fabricmc.fabric.api.client.rendering.v1.HudRenderCallback;
+import net.fabricmc.fabric.api.client.screen.v1.ScreenEvents;
+import net.fabricmc.fabric.api.client.screen.v1.Screens;
 import net.minecraft.client.Minecraft;
-import net.minecraft.core.registries.BuiltInRegistries;
+import net.minecraft.client.gui.components.Button;
+import net.minecraft.client.gui.screens.inventory.AbstractContainerScreen;
+import net.minecraft.network.chat.Component;
+import net.minecraft.world.inventory.AbstractContainerMenu;
+import net.minecraft.world.inventory.ClickType;
+import net.minecraft.world.inventory.Slot;
 import net.minecraft.world.item.ItemStack;
 import net.minecraft.world.phys.Vec3;
 
@@ -23,7 +31,7 @@ import java.util.Locale;
  * Pure Fabric 1.21.1 client entrypoint for Project Myriad.
  * Connects immediately (TitleScreen onwards) to the Rust Brain over TCP binary wire,
  * streams live compressed OpenGL VideoFrames, pushes full GUI/Settings/Session/LAN state,
- * and dispatches full UniversalCommand KVM controls.
+ * injects interactive in-GUI [Myriad Sort] on containers, and dispatches full UniversalCommand KVM controls.
  */
 public final class MyriadFabric1211ClientMod implements ClientModInitializer {
     private final LiveFrameStreamer frameStreamer = new LiveFrameStreamer();
@@ -41,6 +49,44 @@ public final class MyriadFabric1211ClientMod implements ClientModInitializer {
     public void onInitializeClient() {
         HudRenderCallback.EVENT.register(hudRenderer::render);
         ClientTickEvents.END_CLIENT_TICK.register(this::onClientTick);
+        ScreenEvents.AFTER_INIT.register((mc, screen, scaledWidth, scaledHeight) -> {
+            if (screen instanceof AbstractContainerScreen<?>) {
+                final AbstractContainerScreen<?> acs = (AbstractContainerScreen<?>) screen;
+                final AbstractContainerMenu menu = acs.getMenu();
+                if (menu.slots.size() > 45) {
+                    int bx = (scaledWidth + 176) / 2 - 74;
+                    int by = Math.max(4, (scaledHeight - 166) / 2 - 18);
+                    Screens.getButtons(screen).add(
+                            Button.builder(Component.literal("Myriad Sort"), btn -> sortOpenContainer(mc, menu))
+                                    .bounds(bx, by, 72, 16)
+                                    .build());
+                }
+            }
+        });
+    }
+
+    private static void sortOpenContainer(Minecraft mc, AbstractContainerMenu menu) {
+        if (mc.gameMode == null || mc.player == null) return;
+        int containerSlots = Math.max(0, menu.slots.size() - 36);
+        List<WireTypes.ItemStackWire> items = new ArrayList<>();
+        for (int i = 0; i < containerSlots; i++) {
+            Slot s = menu.slots.get(i);
+            if (!s.getItem().isEmpty()) {
+                items.add(ItemComponentExtractor.toWireStack((short) i, s.getItem()));
+            }
+        }
+        List<WireTypes.ItemStackWire> sorted =
+                ChestSortPlanner.mergeAndSort(items, ChestSortPlanner.SortMode.BY_CATEGORY);
+        List<WireTypes.ContainerClickOp> ops =
+                ChestSortPlanner.buildSortOps(sorted, WireTypes.KinematicsPolicy.defaults());
+        for (WireTypes.ContainerClickOp op : ops) {
+            if (op.slot >= 0 && op.slot < containerSlots) {
+                ClickType ct = (op.clickMode >= 0 && op.clickMode < ClickType.values().length)
+                        ? ClickType.values()[op.clickMode]
+                        : ClickType.PICKUP;
+                mc.gameMode.handleInventoryMouseClick(menu.containerId, op.slot, op.button, ct, mc.player);
+            }
+        }
     }
 
     private void onClientTick(Minecraft mc) {
@@ -167,11 +213,7 @@ public final class MyriadFabric1211ClientMod implements ClientModInitializer {
         for (int i = 0; i < mc.player.getInventory().getContainerSize(); i++) {
             ItemStack st = mc.player.getInventory().getItem(i);
             if (!st.isEmpty()) {
-                String id = BuiltInRegistries.ITEM.getKey(st.getItem()).toString();
-                slots.add(new WireTypes.ItemStackWire(
-                        (short) i, id, st.getCount(), st.getMaxStackSize(),
-                        st.getDamageValue(), st.getMaxDamage(), "item",
-                        Collections.emptyList(), Collections.emptyList()));
+                slots.add(ItemComponentExtractor.toWireStack((short) i, st));
             }
         }
         try {

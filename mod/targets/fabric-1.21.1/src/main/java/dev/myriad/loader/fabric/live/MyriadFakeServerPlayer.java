@@ -527,6 +527,8 @@ public final class MyriadFakeServerPlayer extends ServerPlayer implements Myriad
                 sm.put("index", s.index);
                 sm.put("item", BuiltInRegistries.ITEM.getKey(s.getItem().getItem()).toString());
                 sm.put("count", s.getItem().getCount());
+                sm.put("enchantments", ItemComponentExtractor.toJsonEnchantments(s.getItem()));
+                sm.put("nested_items", ItemComponentExtractor.toJsonNestedItems(s.getItem()));
                 slots.add(sm);
             }
         }
@@ -588,17 +590,7 @@ public final class MyriadFakeServerPlayer extends ServerPlayer implements Myriad
         for (int i = 0; i < getInventory().getContainerSize(); i++) {
             ItemStack stack = getInventory().getItem(i);
             if (!stack.isEmpty()) {
-                String id = BuiltInRegistries.ITEM.getKey(stack.getItem()).toString();
-                playerSlots.add(new WireTypes.ItemStackWire(
-                        (short) i,
-                        id,
-                        stack.getCount(),
-                        stack.getMaxStackSize(),
-                        stack.getDamageValue(),
-                        stack.getMaxDamage(),
-                        inferCategory(id),
-                        Collections.emptyList(),
-                        Collections.emptyList()));
+                playerSlots.add(ItemComponentExtractor.toWireStack((short) i, stack));
             }
         }
         List<WireTypes.ItemStackWire> cSlots = new ArrayList<>();
@@ -607,11 +599,7 @@ public final class MyriadFakeServerPlayer extends ServerPlayer implements Myriad
             for (int i = 0; i < limit; i++) {
                 ItemStack stack = containerMenu.slots.get(i).getItem();
                 if (!stack.isEmpty()) {
-                    String id = BuiltInRegistries.ITEM.getKey(stack.getItem()).toString();
-                    cSlots.add(new WireTypes.ItemStackWire(
-                            (short) i, id, stack.getCount(), stack.getMaxStackSize(),
-                            stack.getDamageValue(), stack.getMaxDamage(), inferCategory(id),
-                            Collections.emptyList(), Collections.emptyList()));
+                    cSlots.add(ItemComponentExtractor.toWireStack((short) i, stack));
                 }
             }
         }

@@ -29,6 +29,7 @@ export const BotSettingsDeck: React.FC<Props> = ({ bots, selectedBot, onSelectBo
   const [streamEnabled, setStreamEnabled] = useState(true);
   const [streamFps, setStreamFps] = useState(5);
   const [streamWidth, setStreamWidth] = useState(640);
+  const [headlessNoRender, setHeadlessNoRender] = useState(false);
   const [savedBanner, setSavedBanner] = useState('');
 
   const hydrateFromMap = (s: Record<string, unknown>) => {
@@ -46,6 +47,7 @@ export const BotSettingsDeck: React.FC<Props> = ({ bots, selectedBot, onSelectBo
     if (typeof s.streamEnabled === 'boolean') setStreamEnabled(s.streamEnabled);
     if (typeof s.streamFps === 'number') setStreamFps(s.streamFps);
     if (typeof s.streamWidth === 'number') setStreamWidth(s.streamWidth);
+    if (typeof s.headlessNoRender === 'boolean') setHeadlessNoRender(s.headlessNoRender);
   };
 
   useEffect(() => {
@@ -72,6 +74,7 @@ export const BotSettingsDeck: React.FC<Props> = ({ bots, selectedBot, onSelectBo
       streamEnabled,
       streamFps,
       streamWidth,
+      headlessNoRender,
     });
     hydrateFromMap(res);
     setSavedBanner(`Applied settings to ${activeName} at ${new Date().toLocaleTimeString()}`);
@@ -165,6 +168,10 @@ export const BotSettingsDeck: React.FC<Props> = ({ bots, selectedBot, onSelectBo
           <label className="row" style={{ fontSize: '0.86rem' }}>
             <input type="checkbox" checked={streamEnabled} onChange={(e) => setStreamEnabled(e.target.checked)} />
             Enable Live Frame Streaming
+          </label>
+          <label className="row" style={{ fontSize: '0.86rem' }}>
+            <input type="checkbox" checked={headlessNoRender} onChange={(e) => setHeadlessNoRender(e.target.checked)} />
+            Headless No-Render Mixin (zero 3D/audio overhead)
           </label>
           <label className="setting-row">
             <span>Stream FPS ({streamFps} fps)</span>

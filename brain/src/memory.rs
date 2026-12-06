@@ -56,6 +56,19 @@ pub struct NluTraceRecord {
     pub created_at_ms: u64,
 }
 
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct PendingApprovalRecord {
+    pub approval_id: String,
+    pub requester: String,
+    pub action_summary: String,
+    pub item_id: String,
+    pub qty: u32,
+    #[serde(skip_serializing)]
+    pub contract_json: String,
+    pub status: String, // "pending" | "approved" | "denied"
+    pub created_at_ms: u64,
+}
+
 pub struct MemoryStore {
     conn: Mutex<Connection>,
 }
@@ -141,6 +154,24 @@ impl MemoryStore {
                 intent_json TEXT NOT NULL,
                 target_bot TEXT,
                 confidence REAL NOT NULL,
+                created_at_ms INTEGER NOT NULL
+            );
+            CREATE TABLE IF NOT EXISTS htn_plans (
+                plan_id TEXT PRIMARY KEY,
+                contract_id TEXT NOT NULL,
+                bot_name TEXT NOT NULL,
+                plan_json TEXT NOT NULL,
+                status TEXT NOT NULL,
+                updated_at_ms INTEGER NOT NULL
+            );
+            CREATE TABLE IF NOT EXISTS pending_approvals (
+                approval_id TEXT PRIMARY KEY,
+                requester TEXT NOT NULL,
+                action_summary TEXT NOT NULL,
+                item_id TEXT NOT NULL,
+                qty INTEGER NOT NULL,
+                contract_json TEXT NOT NULL,
+                status TEXT NOT NULL,
                 created_at_ms INTEGER NOT NULL
             );
             ",
@@ -335,5 +366,91 @@ impl MemoryStore {
             })
         })?;
         Ok(rows.filter_map(Result::ok).collect())
+    }
+
+    pub fn upsert_htn_plan(
+        &self,
+        plan_id: &str,
+        contract_id: &str,
+        bot_name: &str,
+        plan_json: &str,
+        status: &str,
+        updated_at_ms: u64,
+    ) -> Result<()> {
+        let conn = self.conn.lock();
+        conn.execute(
+            "INSERT INTO htn_plans (plan_id, contract_id, bot_name, plan_json, status, updated_at_ms)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6)
+             ON CONFLICT(plan_id) DO UPDATE SET
+               contract_id=?2, bot_name=?3, plan_json=?4, status=?5, updated_at_ms=?6",
+            params![plan_id, contract_id, bot_name, plan_json, status, updated_at_ms as i64],
+        )?;
+        Ok(())
+    }
+
+    pub fn list_active_htn_plans(&self) -> Result<Vec<String>> {
+        let conn = self.conn.lock();
+        let mut stmt = conn.prepare(
+            "SELECT plan_json FROM htn_plans WHERE status != 'completed' ORDER BY updated_at_ms DESC",
+        )?;
+        let rows = stmt.query_map([], |r| r.get::<_, String>(0))?;
+        Ok(rows.filter_map(Result::ok).collect())
+    }
+
+    pub fn delete_htn_plan(&self, plan_id: &str) -> Result<()> {
+        let conn = self.conn.lock();
+        conn.execute("DELETE FROM htn_plans WHERE plan_id = ?1", [plan_id])?;
+        Ok(())
+    }
+
+    pub fn upsert_pending_approval(&self, rec: &PendingApprovalRecord) -> Result<()> {
+        let conn = self.conn.lock();
+        conn.execute(
+            "INSERT INTO pending_approvals (approval_id, requester, action_summary, item_id, qty, contract_json, status, created_at_ms)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)
+             ON CONFLICT(approval_id) DO UPDATE SET
+               requester=?2, action_summary=?3, item_id=?4, qty=?5, contract_json=?6, status=?7",
+            params![
+                rec.approval_id,
+                rec.requester,
+                rec.action_summary,
+                rec.item_id,
+                rec.qty,
+                rec.contract_json,
+                rec.status,
+                rec.created_at_ms as i64
+            ],
+        )?;
+        Ok(())
+    }
+
+    pub fn list_pending_approvals(&self) -> Result<Vec<PendingApprovalRecord>> {
+        let conn = self.conn.lock();
+        let mut stmt = conn.prepare(
+            "SELECT approval_id, requester, action_summary, item_id, qty, contract_json, status, created_at_ms
+             FROM pending_approvals ORDER BY created_at_ms DESC",
+        )?;
+        let rows = stmt.query_map([], |r| {
+            Ok(PendingApprovalRecord {
+                approval_id: r.get(0)?,
+                requester: r.get(1)?,
+                action_summary: r.get(2)?,
+                item_id: r.get(3)?,
+                qty: r.get::<_, i64>(4)? as u32,
+                contract_json: r.get(5)?,
+                status: r.get(6)?,
+                created_at_ms: r.get::<_, i64>(7)? as u64,
+            })
+        })?;
+        Ok(rows.filter_map(Result::ok).collect())
+    }
+
+    pub fn resolve_pending_approval_db(&self, approval_id: &str, status: &str) -> Result<()> {
+        let conn = self.conn.lock();
+        conn.execute(
+            "UPDATE pending_approvals SET status = ?2 WHERE approval_id = ?1",
+            params![approval_id, status],
+        )?;
+        Ok(())
     }
 }

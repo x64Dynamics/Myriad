@@ -96,7 +96,38 @@ describe('Myriad Dashboard UI', () => {
     await act(async () => {
       root.render(
         <div>
-          <BidChatConsole chat={[{ id: 1, sender: 'Kyro', text: 'Busy mining diamonds', kind: 'negotiation', timestamp_ms: 1 }]} onCommandSent={() => {}} />
+          <BidChatConsole
+            chat={[{ id: 1, sender: 'Kyro', text: 'Busy mining diamonds', kind: 'negotiation', timestamp_ms: 1 }]}
+            pendingApprovals={[
+              {
+                approval_id: 'apr-99',
+                requester: 'Player',
+                action_summary: 'Craft 1x minecraft:nether_star',
+                item_id: 'minecraft:nether_star',
+                qty: 1,
+                status: 'pending',
+                created_at_ms: 1,
+              },
+            ]}
+            htnPlans={[
+              {
+                plan_id: 'htn-c1',
+                contract_id: 'c-1',
+                title: 'Collect dropped loot from Player',
+                bot_name: 'Kingo',
+                dimension: 'minecraft:overworld',
+                current_step: 1,
+                status: 'running',
+                detour_injected: false,
+                updated_at_ms: 1,
+                steps: [
+                  { label: 'Navigate to Player', status: 'Completed' },
+                  { label: 'Check Overflow & Collect Drops', status: 'Running' },
+                ],
+              },
+            ]}
+            onCommandSent={() => {}}
+          />
           <StorageExplorer
             storage={[
               {
@@ -117,6 +148,9 @@ describe('Myriad Dashboard UI', () => {
       );
     });
     expect(container.textContent).toContain('Busy mining diamonds');
+    expect(container.textContent).toContain('Safety Approval #apr-99');
+    expect(container.textContent).toContain('Approve');
+    expect(container.textContent).toContain('HTN [Kingo]: Collect dropped loot from Player');
     expect(container.textContent).toContain('minecraft:iron_ingot');
     expect(container.textContent).toContain('Fetch 32');
     root.unmount();
@@ -147,6 +181,7 @@ describe('Myriad Dashboard UI', () => {
     expect(container.textContent).toContain('Open World to LAN');
     expect(container.textContent).toContain('Spawn In-World FakePlayer');
     expect(container.textContent).toContain('Minecraft Client & Bot Settings');
+    expect(container.textContent).toContain('Headless No-Render Mixin');
     root.unmount();
     container.remove();
   });

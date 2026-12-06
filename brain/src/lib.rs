@@ -3,6 +3,7 @@ pub mod cnp;
 pub mod domains;
 pub mod engine;
 pub mod executor;
+pub mod htn;
 pub mod locks;
 pub mod memory;
 pub mod modpack;
@@ -17,5 +18,7 @@ pub use engine::{
     BrainEngine, CachedVideoFrame, CommandResponse, ConnectedBotState, DashboardSnapshot,
     UniversalBotStateSnapshot,
 };
+pub use htn::HtnPlan;
+pub use memory::PendingApprovalRecord;
 pub use roles::{BotRoleProfile, SkillDomain};
 pub use safety::{AutonomyProfile, SafetyConfig};

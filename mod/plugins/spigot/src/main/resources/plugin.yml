@@ -1,5 +1,9 @@
 name: Myriad
 version: 0.1.0
-main: dev.myriad.plugins.spigot.SpigotPluginBridge
-api-version: '1.20'
-description: Project Myriad Spigot/Paper/Folia Brain Bridge
+main: dev.myriad.plugins.spigot.SpigotMyriadPlugin
+api-version: '1.21'
+description: Project Myriad Spigot Brain Bridge
+commands:
+  myriad:
+    description: Send natural commands or check Project Myriad status
+    usage: /myriad <status|prompt>

@@ -23,6 +23,8 @@ const EMPTY_SNAPSHOT: DashboardSnapshot = {
   loaded_sections: 0,
   autonomy_profile: 'personal_proactive',
   lan_worlds: [],
+  htn_plans: [],
+  pending_approvals: [],
 };
 
 export const App: React.FC = () => {
@@ -102,7 +104,12 @@ export const App: React.FC = () => {
         <main className="main-grid">
           <div style={{ display: 'flex', flexDirection: 'column', gap: 16 }}>
             <LiveMap2D bots={snapshot.bots} zones={snapshot.zones} storage={snapshot.storage} />
-            <BidChatConsole chat={snapshot.chat} onCommandSent={refresh} />
+            <BidChatConsole
+              chat={snapshot.chat}
+              htnPlans={snapshot.htn_plans ?? []}
+              pendingApprovals={snapshot.pending_approvals ?? []}
+              onCommandSent={refresh}
+            />
           </div>
           <BotSquadPanel
             bots={snapshot.bots}

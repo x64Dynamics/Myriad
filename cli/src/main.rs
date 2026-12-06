@@ -115,6 +115,29 @@ async fn main() -> Result<()> {
             }
             let engine = BrainEngine::open(&db, sync_root)?;
             engine.set_llm_sidecar(llm_url);
+            if let Ok(discord_url) = std::env::var("DISCORD_WEBHOOK_URL") {
+                if !discord_url.trim().is_empty() {
+                    engine.add_messaging_bridge(std::sync::Arc::new(
+                        myriad_brain::bridges::messaging::DiscordWebhookBridge::new(discord_url),
+                    ));
+                }
+            }
+            let _tg_poller = if let (Ok(tok), Ok(cid)) = (
+                std::env::var("TELEGRAM_BOT_TOKEN"),
+                std::env::var("TELEGRAM_CHAT_ID"),
+            ) {
+                if !tok.trim().is_empty() {
+                    let tg = std::sync::Arc::new(
+                        myriad_brain::bridges::messaging::TelegramBotBridge::new(tok, cid),
+                    );
+                    engine.add_messaging_bridge(tg.clone());
+                    Some(tg.spawn_poller(engine.clone()))
+                } else {
+                    None
+                }
+            } else {
+                None
+            };
             if demo_world {
                 engine.seed_demo_world();
             }

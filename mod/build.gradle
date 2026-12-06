@@ -46,6 +46,58 @@ configure(leafProjects.findAll { it.path != ':shared' }) {
     }
 }
 
+project(':plugins:spigot') {
+    repositories {
+        maven { url = 'https://hub.spigotmc.org/nexus/content/repositories/snapshots/' }
+        maven { url = 'https://oss.sonatype.org/content/repositories/snapshots/' }
+    }
+    tasks.withType(JavaCompile).configureEach {
+        options.release = 17
+    }
+    dependencies {
+        compileOnly 'org.spigotmc:spigot-api:1.21.1-R0.1-SNAPSHOT'
+    }
+    tasks.named('jar', Jar) {
+        dependsOn project(':shared').tasks.named('classes')
+        from(project(':shared').sourceSets.main.output)
+        duplicatesStrategy = DuplicatesStrategy.EXCLUDE
+    }
+}
+
+project(':plugins:paper') {
+    repositories {
+        maven { url = 'https://repo.papermc.io/repository/maven-public/' }
+    }
+    tasks.withType(JavaCompile).configureEach {
+        options.release = 21
+    }
+    dependencies {
+        compileOnly 'io.papermc.paper:paper-api:1.21.1-R0.1-SNAPSHOT'
+    }
+    tasks.named('jar', Jar) {
+        dependsOn project(':shared').tasks.named('classes')
+        from(project(':shared').sourceSets.main.output)
+        duplicatesStrategy = DuplicatesStrategy.EXCLUDE
+    }
+}
+
+project(':plugins:folia') {
+    repositories {
+        maven { url = 'https://repo.papermc.io/repository/maven-public/' }
+    }
+    tasks.withType(JavaCompile).configureEach {
+        options.release = 21
+    }
+    dependencies {
+        compileOnly 'dev.folia:folia-api:1.21.4-R0.1-SNAPSHOT'
+    }
+    tasks.named('jar', Jar) {
+        dependsOn project(':shared').tasks.named('classes')
+        from(project(':shared').sourceSets.main.output)
+        duplicatesStrategy = DuplicatesStrategy.EXCLUDE
+    }
+}
+
 tasks.register('verifyMod', Exec) {
     dependsOn leafProjects.collect { it.tasks.named('assemble') }
     commandLine 'python3', file('build-logic/verify_mod.py').absolutePath, projectDir.absolutePath

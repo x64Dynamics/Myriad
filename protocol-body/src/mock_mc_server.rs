@@ -270,11 +270,23 @@ pub async fn read_framed_mc_packet<R: AsyncReadExt + Unpin>(
     reader: &mut R,
     compression_threshold: Option<usize>,
 ) -> Result<(i32, Vec<u8>)> {
-    // Read VarInt frame length byte by byte
+    let mut none_cipher: Option<crate::codec::AesCfb8Cipher> = None;
+    read_framed_mc_packet_enc(reader, compression_threshold, &mut none_cipher).await
+}
+
+pub async fn read_framed_mc_packet_enc<R: AsyncReadExt + Unpin>(
+    reader: &mut R,
+    compression_threshold: Option<usize>,
+    dec: &mut Option<crate::codec::AesCfb8Cipher>,
+) -> Result<(i32, Vec<u8>)> {
     let mut len_num_read = 0u32;
     let mut frame_len = 0u32;
     loop {
-        let b = reader.read_u8().await?;
+        let mut raw_b = [reader.read_u8().await?];
+        if let Some(c) = dec.as_mut() {
+            c.decrypt_in_place(&mut raw_b);
+        }
+        let b = raw_b[0];
         frame_len |= ((b & 0x7F) as u32) << (7 * len_num_read);
         len_num_read += 1;
         if (b & 0x80) == 0 {
@@ -286,5 +298,24 @@ pub async fn read_framed_mc_packet<R: AsyncReadExt + Unpin>(
     }
     let mut buf = vec![0u8; frame_len as usize];
     reader.read_exact(&mut buf).await?;
+    if let Some(c) = dec.as_mut() {
+        c.decrypt_in_place(&mut buf);
+    }
     decode_mc_packet(&buf, compression_threshold)
 }
+
+pub async fn write_framed_mc_packet_enc<W: AsyncWriteExt + Unpin>(
+    writer: &mut W,
+    packet_id: i32,
+    body: &[u8],
+    compression_threshold: Option<usize>,
+    enc: &mut Option<crate::codec::AesCfb8Cipher>,
+) -> Result<()> {
+    let mut framed = frame_mc_packet(packet_id, body, compression_threshold)?;
+    if let Some(c) = enc.as_mut() {
+        c.encrypt_in_place(&mut framed);
+    }
+    writer.write_all(&framed).await?;
+    Ok(())
+}
+

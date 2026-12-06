@@ -18,6 +18,9 @@ pub fn spawn_executor_loop(engine: Arc<BrainEngine>) -> tokio::task::JoinHandle<
             tokio::time::sleep(Duration::from_millis(250)).await;
             ticks += 1;
 
+            // 0. Step active multi-stage HTN plans at 4 Hz (auto detouring if inv full)
+            engine.step_all_htn_plans();
+
             // 1. Check bot health / stuck states
             for bot_entry in engine.bots.iter() {
                 let bot = bot_entry.value();

@@ -178,3 +178,108 @@ fn lan_announcement_parses_standard_minecraft_format() {
     assert_eq!(parsed.port, 41923);
     assert_eq!(parsed.address, "192.168.1.44:41923");
 }
+
+#[test]
+fn mojang_sha1_signed_hexdigest_vectors_and_aes_cfb8_framing() {
+    use myriad_protocol_body::{
+        auth::Sha1State, AesCfb8Cipher, format_mc_sha1_digest, encrypt_rsa_pkcs1_v15,
+        parse_spki_rsa_public_key,
+    };
+
+    let sha_of = |s: &str| {
+        let mut st = Sha1State::new();
+        st.update(s.as_bytes());
+        format_mc_sha1_digest(st.finalize())
+    };
+    assert_eq!(sha_of("Notch"), "4ed1f46bbe04bc756bcb17c0c7ce3e4632f06a48");
+    assert_eq!(sha_of("jeb_"), "-7c9d5b0044c130109a5d7b5fb5c317c02b4e28c1");
+    assert_eq!(sha_of("simon"), "88e16a1019277b15d58faf0541e11910eb756f6");
+
+    // Verify AES-128-CFB8 stateful roundtrip
+    let secret = [7u8; 16];
+    let mut enc = AesCfb8Cipher::new(&secret).unwrap();
+    let mut dec = AesCfb8Cipher::new(&secret).unwrap();
+    let mut wire = frame_mc_packet(0x26, &42i64.to_be_bytes(), None).unwrap();
+    let plain = wire.clone();
+    enc.encrypt_in_place(&mut wire);
+    assert_ne!(wire, plain);
+    dec.decrypt_in_place(&mut wire);
+    assert_eq!(wire, plain);
+
+    // Minimal valid SPKI wrapping RSA 256-bit key
+    let mut mod_bytes = vec![0xD5u8; 32];
+    mod_bytes[31] |= 1;
+    let exp_bytes = vec![0x01, 0x00, 0x01];
+    let mut rsa_seq = vec![0x30, (2 + mod_bytes.len() + 2 + exp_bytes.len()) as u8];
+    rsa_seq.push(0x02);
+    rsa_seq.push(mod_bytes.len() as u8);
+    rsa_seq.extend_from_slice(&mod_bytes);
+    rsa_seq.push(0x02);
+    rsa_seq.push(exp_bytes.len() as u8);
+    rsa_seq.extend_from_slice(&exp_bytes);
+    let mut bit_str = vec![0x03, (rsa_seq.len() + 1) as u8, 0x00];
+    bit_str.extend_from_slice(&rsa_seq);
+    let alg = vec![0x30, 0x02, 0x05, 0x00];
+    let mut spki = vec![0x30, (alg.len() + bit_str.len()) as u8];
+    spki.extend_from_slice(&alg);
+    spki.extend_from_slice(&bit_str);
+
+    let (parsed_n, parsed_e) = parse_spki_rsa_public_key(&spki).unwrap();
+    assert_eq!(parsed_n, mod_bytes);
+    assert_eq!(parsed_e, exp_bytes);
+    let ct = encrypt_rsa_pkcs1_v15(&parsed_n, &parsed_e, &secret, b"seed").unwrap();
+    assert_eq!(ct.len(), 32);
+}
+
+#[test]
+fn decodes_1211_chunk_packet_paletted_containers() {
+    use myriad_protocol_body::codec::write_mc_varint;
+    use myriad_protocol_body::decode_1211_chunk_packet;
+    use myriad_wire::block_traits::{AIR, SOLID};
+
+    // Build chunk (0, 0) with nameless empty NBT compound heightmaps (0x0A 0x00)
+    // Section 0 (cy = 0): non_empty = 256; blocks bpe = 0 SingleValue(state=1 stone), longs=0; biomes bpe = 0 SingleValue(1), longs=0
+    let mut sec = Vec::new();
+    sec.extend_from_slice(&256u16.to_be_bytes());
+    sec.push(0); // block bpe = 0 (single value stone = 1)
+    write_mc_varint(&mut sec, 1);
+    write_mc_varint(&mut sec, 0); // ZeroBitStorage longs len = 0
+    sec.push(0); // biome bpe = 0
+    write_mc_varint(&mut sec, 1);
+    write_mc_varint(&mut sec, 0);
+
+    // Section 1 (cy = 1): indirect bpe = 4, palette = [0 (air), 9 (stone)], first layer (y=0, idx 0..256) = stone (pal idx 1)
+    sec.extend_from_slice(&256u16.to_be_bytes());
+    sec.push(4);
+    write_mc_varint(&mut sec, 2);
+    write_mc_varint(&mut sec, 0);
+    write_mc_varint(&mut sec, 9);
+    let mut longs = vec![0u64; 256]; // 4096 / 16 entries per u64 = 256 u64s
+    for idx in 0..256usize {
+        let li = idx / 16;
+        let si = idx % 16;
+        longs[li] |= 1u64 << (si * 4);
+    }
+    write_mc_varint(&mut sec, longs.len() as i32);
+    for w in longs {
+        sec.extend_from_slice(&w.to_be_bytes());
+    }
+    sec.push(0);
+    write_mc_varint(&mut sec, 1);
+    write_mc_varint(&mut sec, 0);
+
+    let mut body = Vec::new();
+    body.extend_from_slice(&0i32.to_be_bytes());
+    body.extend_from_slice(&0i32.to_be_bytes());
+    body.extend_from_slice(&[0x0A, 0x00]); // nameless NBT Compound end
+    write_mc_varint(&mut body, sec.len() as i32);
+    body.extend_from_slice(&sec);
+
+    let (cx, cz, updates, deltas) =
+        decode_1211_chunk_packet("minecraft:overworld", &body, 0, 2).unwrap();
+    assert_eq!((cx, cz), (0, 0));
+    assert_eq!(deltas.len(), 2);
+    assert!(updates.iter().any(|(p, t)| *p == BlockPos::new(0, 16, 0) && (*t & SOLID) != 0));
+    assert!(updates.iter().any(|(p, t)| *p == BlockPos::new(0, 17, 0) && (*t & AIR) != 0));
+}
+

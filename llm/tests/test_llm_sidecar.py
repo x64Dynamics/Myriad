@@ -73,6 +73,8 @@ class LlmSidecarTests(unittest.TestCase):
             self.assertEqual(resp.total_examples, 2)
             self.assertTrue(pathlib.Path(resp.train_jsonl_path).exists())
             self.assertTrue(pathlib.Path(resp.axolotl_config_path).exists())
+            self.assertTrue((pathlib.Path(tmp) / "Modelfile").exists())
+            self.assertIn("myriad-nlu", (pathlib.Path(tmp) / "register_ollama.sh").read_text(encoding="utf-8"))
 
         stt = transcribe_audio_bytes(b"RIFF\x24\x00\x00\x00WAVEfmt ")
         self.assertIsInstance(stt.transcript, str)

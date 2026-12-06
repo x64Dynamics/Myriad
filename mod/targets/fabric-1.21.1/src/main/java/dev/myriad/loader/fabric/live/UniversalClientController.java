@@ -218,6 +218,8 @@ public final class UniversalClientController {
                 out.put("ok", ok);
                 out.put("name", botName);
                 return new DispatchOutcome("action_result", out);
+            } else if ("modpack.inspect".equals(actionKind)) {
+                return new DispatchOutcome("modpack", ModpackReflectionBridge.inspectEnvironment(mc));
             }
             Map<String, Object> unknown = new LinkedHashMap<>();
             unknown.put("ok", false);
@@ -284,6 +286,8 @@ public final class UniversalClientController {
                     sm.put("y", s.y);
                     sm.put("item", BuiltInRegistries.ITEM.getKey(s.getItem().getItem()).toString());
                     sm.put("count", s.getItem().getCount());
+                    sm.put("enchantments", ItemComponentExtractor.toJsonEnchantments(s.getItem()));
+                    sm.put("nested_items", ItemComponentExtractor.toJsonNestedItems(s.getItem()));
                     slots.add(sm);
                 }
             }
@@ -528,6 +532,7 @@ public final class UniversalClientController {
         m.put("streamEnabled", streamer.isEnabled());
         m.put("streamFps", streamer.getTargetFps());
         m.put("streamWidth", streamer.getTargetWidth());
+        m.put("headlessNoRender", HeadlessRenderGate.shouldSkipWorldRender());
         return m;
     }
 
@@ -548,6 +553,11 @@ public final class UniversalClientController {
         if (p.containsKey("streamEnabled")) streamer.setEnabled(MiniJson.getBoolean(p, "streamEnabled", true));
         if (p.containsKey("streamFps")) streamer.setTargetFps(MiniJson.getInt(p, "streamFps", 5));
         if (p.containsKey("streamWidth")) streamer.setTargetWidth(MiniJson.getInt(p, "streamWidth", 640));
+        if (p.containsKey("headlessNoRender")) {
+            boolean hr = MiniJson.getBoolean(p, "headlessNoRender", false);
+            HeadlessRenderGate.HEADLESS_NO_RENDER = hr;
+            HeadlessRenderGate.MUTE_AUDIO = hr || Boolean.getBoolean("myriad.muteAudio");
+        }
         mc.options.save();
     }
 
@@ -584,6 +594,7 @@ public final class UniversalClientController {
         s.put("lan_published", srv != null && srv.isPublished());
         s.put("lan_port", srv != null && srv.isPublished() ? srv.getPort() : 0);
         s.put("lan_motd", srv != null ? srv.getMotd() : "");
+        s.put("online_mode", srv != null && srv.usesAuthentication());
         ServerData cur = mc.getCurrentServer();
         s.put("remote_server", cur != null ? cur.ip : "");
         s.put("remote_name", cur != null ? cur.name : "");
@@ -681,6 +692,9 @@ public final class UniversalClientController {
         if (port <= 0) port = HttpUtil.getAvailablePort();
         GameType gt = parseGameType(MiniJson.getString(p, "gameMode", "survival"));
         boolean cheats = MiniJson.getBoolean(p, "allowCommands", true);
+        if (MiniJson.getBoolean(p, "allowOffline", true)) {
+            srv.setUsesAuthentication(false);
+        }
         boolean ok = srv.isPublished() || srv.publishServer(gt, cheats, port);
         Map<String, Object> out = buildSessionMap(mc);
         out.put("ok", ok);

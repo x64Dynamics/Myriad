@@ -1,4 +1,5 @@
 use anyhow::Result;
+use reqwest::multipart::{Form, Part};
 use reqwest::Client;
 use serde::{Deserialize, Serialize};
 use std::time::Duration;
@@ -20,6 +21,12 @@ pub struct IntentFallbackResponse {
     pub provider_used: String,
 }
 
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct VoiceTranscribeResponse {
+    pub transcript: String,
+    pub engine: String,
+}
+
 #[derive(Clone)]
 pub struct LlmSidecarClient {
     base_url: String,
@@ -29,7 +36,7 @@ pub struct LlmSidecarClient {
 impl LlmSidecarClient {
     pub fn new(base_url: impl Into<String>) -> Self {
         let http = Client::builder()
-            .timeout(Duration::from_millis(1500))
+            .timeout(Duration::from_millis(2500))
             .build()
             .unwrap_or_else(|_| Client::new());
         Self {
@@ -58,6 +65,26 @@ impl LlmSidecarClient {
             .await?
             .error_for_status()?
             .json::<IntentFallbackResponse>()
+            .await?;
+        Ok(resp)
+    }
+
+    pub async fn transcribe_voice(
+        &self,
+        audio_bytes: Vec<u8>,
+        filename: &str,
+    ) -> Result<VoiceTranscribeResponse> {
+        let url = format!("{}/v1/voice/transcribe", self.base_url);
+        let part = Part::bytes(audio_bytes).file_name(filename.to_string());
+        let form = Form::new().part("file", part);
+        let resp = self
+            .http
+            .post(&url)
+            .multipart(form)
+            .send()
+            .await?
+            .error_for_status()?
+            .json::<VoiceTranscribeResponse>()
             .await?;
         Ok(resp)
     }

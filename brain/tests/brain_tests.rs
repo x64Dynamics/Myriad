@@ -839,3 +839,137 @@ fn build_test_gzip_sponge_schem() -> Vec<u8> {
     gz.write_all(&raw).unwrap();
     gz.finish().unwrap()
 }
+
+#[tokio::test]
+async fn multi_stage_htn_executes_detours_when_full_and_persists_across_restart() {
+    let dir = std::env::temp_dir().join(format!("myriad-htn-test-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let db_path = dir.join("myriad.db");
+
+    {
+        let engine = BrainEngine::open(&db_path, dir.join("sync")).unwrap();
+        engine.seed_demo_world();
+        let (tx, mut rx) = mpsc::unbounded_channel();
+        engine.register_bot(
+            "kyro-htn".into(),
+            "Kyro".into(),
+            BodyKind::ServerFakePlayer,
+            "1.21.1".into(),
+            "fabric".into(),
+            "miner".into(),
+            tx,
+        );
+        // Fill 35 slots so full-inventory base-chest detour triggers automatically!
+        if let Some(mut bot) = engine.bots.get_mut("Kyro") {
+            bot.slots = (0..35i16)
+                .map(|s| ItemStackWire::new(s, "minecraft:cobblestone", 64))
+                .collect();
+        }
+        let resp = engine
+            .process_command(
+                "Player",
+                "Kyro mine 16 diamonds at 4 64 4",
+                Some(Vec3d::new(4.5, 64.0, 4.5)),
+                "minecraft:overworld",
+            )
+            .await;
+        assert!(resp.negotiation.unwrap().winner.as_deref() == Some("Kyro"));
+        assert!(!engine.htn_plans.is_empty(), "HTN plan should be compiled on contract dispatch");
+
+        // Advance past EquipTool into NavigateNear + trigger detour splicing
+        for _ in 0..4 {
+            engine.step_all_htn_plans();
+        }
+        let plan = engine.htn_plans.iter().next().unwrap().clone();
+        assert!(plan.detour_injected, "expected full-inventory deposit detour to be spliced");
+        assert!(plan.steps.iter().any(|s| s.label.contains("Detour")));
+        let _ = rx.try_recv();
+    }
+
+    // Reopen BrainEngine from SQLite -> active HTN plan must reload cleanly!
+    {
+        let engine2 = BrainEngine::open(&db_path, dir.join("sync")).unwrap();
+        assert_eq!(engine2.htn_plans.len(), 1, "active HTN plan should persist across DB reopen");
+        let (tx2, _rx2) = mpsc::unbounded_channel();
+        engine2.register_bot(
+            "kyro-htn".into(),
+            "Kyro".into(),
+            BodyKind::ServerFakePlayer,
+            "1.21.1".into(),
+            "fabric".into(),
+            "miner".into(),
+            tx2,
+        );
+        if let Some(mut bot) = engine2.bots.get_mut("Kyro") {
+            bot.slots.clear();
+        }
+        for _ in 0..40 {
+            engine2.step_all_htn_plans();
+        }
+        let plan2 = engine2.htn_plans.iter().next().unwrap().clone();
+        assert_eq!(plan2.status, "completed");
+    }
+
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[tokio::test]
+async fn rare_item_safety_approval_and_inbound_telegram_polling_work() {
+    let engine = BrainEngine::new_in_memory().unwrap();
+    let (tx, _rx) = mpsc::unbounded_channel();
+    engine.register_bot(
+        "kingo-1".into(),
+        "Kingo".into(),
+        BodyKind::ServerFakePlayer,
+        "1.21.1".into(),
+        "fabric".into(),
+        "all_in_one".into(),
+        tx,
+    );
+
+    // Trigger rare material spend gate
+    let resp = engine
+        .process_command("Player", "craft 1 nether star", None, "minecraft:overworld")
+        .await;
+    assert!(resp.replies.iter().any(|r| r.contains("Safety Gate") && r.contains("Approval")));
+    let snap = engine.snapshot();
+    assert_eq!(snap.pending_approvals.len(), 1);
+    let aid = snap.pending_approvals[0].approval_id.clone();
+    assert_eq!(snap.pending_approvals[0].status, "pending");
+
+    // Mock Telegram Bot API server serving /getUpdates
+    let tg_router = axum::Router::new().route(
+        "/botsecret-tok/getUpdates",
+        axum::routing::get(|| async {
+            axum::Json(serde_json::json!({
+                "ok": true,
+                "result": [{
+                    "update_id": 501,
+                    "message": {
+                        "chat": { "id": 7777 },
+                        "from": { "username": "OwnerTG" },
+                        "text": "approve all"
+                    }
+                }]
+            }))
+        }),
+    );
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let tg_addr = listener.local_addr().unwrap();
+    tokio::spawn(async move {
+        let _ = axum::serve(listener, tg_router).await;
+    });
+
+    let tg = TelegramBotBridge::new("secret-tok", "7777").with_api_base(format!("http://{tg_addr}"));
+    let updates = tg.poll_updates(0).await.unwrap();
+    assert_eq!(updates.len(), 1);
+    assert_eq!(updates[0].text, "approve all");
+
+    let appr_resp = engine
+        .process_command(&updates[0].sender, &updates[0].text, None, "minecraft:overworld")
+        .await;
+    assert!(appr_resp.replies.iter().any(|r| r.contains("Approved")));
+    assert_eq!(engine.pending_approvals.get(&aid).unwrap().status, "approved");
+}
+

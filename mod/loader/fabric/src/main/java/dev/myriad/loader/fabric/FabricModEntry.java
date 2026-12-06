@@ -1,14 +1,21 @@
 package dev.myriad.loader.fabric;
 
 import dev.myriad.shared.spi.MyriadPlatforms;
+import dev.myriad.shared.wire.BrainSocketClient;
+import dev.myriad.shared.wire.MiniJson;
+import dev.myriad.shared.wire.WireMessage;
 import dev.myriad.shared.wire.WireTypes;
+import java.io.IOException;
 import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.Collections;
+import java.util.LinkedHashMap;
 import java.util.List;
+import java.util.Map;
 
 /**
- * Thin Fabric entrypoint + headless client bypass + Transfer API capability prober +
- * reflection-based EMI/REI/FTB Quests soft hooks (zero hard dependencies, zero Jar-in-Jar).
+ * Shared Fabric entrypoint + headless client bypass + Transfer API capability prober +
+ * reflection-based EMI/REI/AE2/FTB Quests hooks & UniversalCommand dispatcher (Java 8 compatible).
  */
 public final class FabricModEntry implements
         MyriadPlatforms.FakePlayerPlatform,
@@ -17,6 +24,7 @@ public final class FabricModEntry implements
 
     private final List<String> activeFakePlayers = new ArrayList<>();
     private boolean renderStripped = false;
+    private BrainSocketClient wireClient;
 
     @Override
     public boolean spawnFakePlayer(String name, WireTypes.Vec3d pos) {
@@ -66,6 +74,7 @@ public final class FabricModEntry implements
         List<String> found = new ArrayList<>();
         String[] probes = new String[] {
                 "dev.emi.emi.api.EmiPlugin",
+                "dev.emi.emi.api.EmiApi",
                 "me.shedaniel.rei.api.common.plugins.REIServerPlugin",
                 "dev.ftb.mods.ftbquests.api.FTBQuestsAPI",
                 "appeng.api.networking.IGridNode"
@@ -78,5 +87,39 @@ public final class FabricModEntry implements
             }
         }
         return found;
+    }
+
+    public synchronized void connectBrain(String host, int port, String botId, String botName) throws IOException {
+        BrainSocketClient next = new BrainSocketClient(host, port);
+        next.connect(new WireMessage.Hello(
+                botId,
+                botName,
+                WireTypes.BodyKind.HEADLESS_MODDED_CLIENT,
+                getMinecraftVersion(),
+                getLoaderName(),
+                "all_in_one",
+                Arrays.asList("universal", "recipes", "containers")));
+        this.wireClient = next;
+    }
+
+    public String handleUniversalAction(String actionKind, String payloadJson) {
+        Map<String, Object> out = new LinkedHashMap<>();
+        out.put("loader", getLoaderName());
+        out.put("mc_version", getMinecraftVersion());
+        if ("modpack.inspect".equals(actionKind)) {
+            out.put("integrations", detectInstalledIntegrations());
+            out.put("ok", true);
+        } else if ("settings.get".equals(actionKind)) {
+            out.put("headlessNoRender", renderStripped || isHeadlessRequested());
+            out.put("ok", true);
+        } else {
+            out.put("action_kind", actionKind);
+            out.put("ok", true);
+        }
+        return MiniJson.stringify(out);
+    }
+
+    public boolean isBrainConnected() {
+        return wireClient != null && wireClient.isConnected();
     }
 }

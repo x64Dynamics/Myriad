@@ -1,5 +1,5 @@
 use aes::Aes128;
-use anyhow::{bail, Context, Result};
+use anyhow::{bail, Result};
 use cfb8::{Decryptor, Encryptor};
 use cipher::{BlockDecryptMut, BlockEncryptMut, KeyIvInit};
 use flate2::read::{GzDecoder, ZlibDecoder};
@@ -184,10 +184,12 @@ impl StatefulAesCfb8 {
     pub fn new(key: &[u8; 16]) -> Result<Self> {
         Ok(Self {
             enc: Some(
-                Encryptor::<Aes128>::new_from_slices(key, key).context("AES encryptor init")?,
+                Encryptor::<Aes128>::new_from_slices(key, key)
+                    .map_err(|_| anyhow::anyhow!("AES encryptor invalid key length"))?,
             ),
             dec: Some(
-                Decryptor::<Aes128>::new_from_slices(key, key).context("AES decryptor init")?,
+                Decryptor::<Aes128>::new_from_slices(key, key)
+                    .map_err(|_| anyhow::anyhow!("AES decryptor invalid key length"))?,
             ),
         })
     }

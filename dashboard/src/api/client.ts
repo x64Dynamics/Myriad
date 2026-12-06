@@ -158,6 +158,34 @@ export interface RankedStrategy {
   summary: string;
 }
 
+export interface HtnStepDto {
+  label: string;
+  status: string;
+}
+
+export interface HtnPlanDto {
+  plan_id: string;
+  contract_id: string;
+  title: string;
+  bot_name: string;
+  dimension: string;
+  current_step: number;
+  steps: HtnStepDto[];
+  status: string;
+  detour_injected: boolean;
+  updated_at_ms: number;
+}
+
+export interface PendingApprovalDto {
+  approval_id: string;
+  requester: string;
+  action_summary: string;
+  item_id: string;
+  qty: number;
+  status: string;
+  created_at_ms: number;
+}
+
 export interface DashboardSnapshot {
   bots: ConnectedBot[];
   contracts: { id: string; title: string; status: string; assigned_bot: string | null }[];
@@ -169,6 +197,8 @@ export interface DashboardSnapshot {
   loaded_sections: number;
   autonomy_profile: string;
   lan_worlds?: LanWorldEntry[];
+  htn_plans?: HtnPlanDto[];
+  pending_approvals?: PendingApprovalDto[];
 }
 
 export function botFrameUrl(botName: string, tick?: number): string {
@@ -187,6 +217,24 @@ export async function sendCommand(text: string): Promise<unknown> {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify({ sender: 'DashboardPlayer', text }),
+  });
+  return res.json();
+}
+
+export async function resolveApproval(id: string, approved: boolean): Promise<Record<string, unknown>> {
+  const res = await fetch(`/api/approvals/${encodeURIComponent(id)}/resolve`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ approved, actor: 'DashboardPlayer' }),
+  });
+  return res.json();
+}
+
+export async function transcribeVoiceBlob(blob: Blob): Promise<{ ok: boolean; transcript: string; engine: string }> {
+  const res = await fetch('/api/voice/transcribe', {
+    method: 'POST',
+    headers: { 'Content-Type': blob.type || 'application/octet-stream' },
+    body: blob,
   });
   return res.json();
 }
