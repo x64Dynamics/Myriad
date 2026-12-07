@@ -136,9 +136,18 @@ fn decode_1211_play(
         0x26 => out.push(McInbound::KeepAlive(body.to_vec())),
         0x0C => out.push(McInbound::ChunkBatchFinished),
         0x40 if body.len() >= 24 => {
-            let mut p = PhysicsBodyState::default();
-            apply_teleport_packet(&mut p, schema, body);
-            let flags = if body.len() > 32 { body[32] } else { 0 };
+            let x = f64::from_be_bytes(body[0..8].try_into().unwrap());
+            let y = f64::from_be_bytes(body[8..16].try_into().unwrap());
+            let z = f64::from_be_bytes(body[16..24].try_into().unwrap());
+            let (yaw, pitch) = if body.len() >= 32 {
+                (
+                    f32::from_be_bytes(body[24..28].try_into().unwrap()),
+                    f32::from_be_bytes(body[28..32].try_into().unwrap()),
+                )
+            } else {
+                (0.0, 0.0)
+            };
+            let flags = if body.len() >= 33 { body[32] } else { 0 };
             let tid = if body.len() > 33 {
                 let mut toff = 33usize;
                 read_mc_varint(body, &mut toff).ok()
@@ -146,11 +155,11 @@ fn decode_1211_play(
                 None
             };
             out.push(McInbound::Teleport {
-                x: p.pos.x,
-                y: p.pos.y,
-                z: p.pos.z,
-                yaw: p.yaw,
-                pitch: p.pitch,
+                x,
+                y,
+                z,
+                yaw,
+                pitch,
                 flags,
                 teleport_id: tid,
             });

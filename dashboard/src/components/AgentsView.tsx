@@ -28,11 +28,10 @@ export const AgentsView: React.FC<Props> = ({
   onRefresh,
 }) => {
   const workers = bots.filter((b) => b.body_kind !== 'HumanClient' && b.body_kind !== 'ServerPlugin');
+  const infraPeers = bots.filter((b) => b.body_kind === 'HumanClient' || b.body_kind === 'ServerPlugin');
   const active =
     workers.find((b) => b.bot_name === selectedBot) ??
     workers[0] ??
-    bots.find((b) => b.bot_name === selectedBot) ??
-    bots[0] ??
     null;
 
   const [playerName, setPlayerName] = useState('Kyro');
@@ -40,6 +39,7 @@ export const AgentsView: React.FC<Props> = ({
   const [mcVersion, setMcVersion] = useState('1.21.1');
   const [serverAddr, setServerAddr] = useState('127.0.0.1:25565');
   const [notice, setNotice] = useState('');
+  const [errorNotice, setErrorNotice] = useState('');
 
   const activePlan = active
     ? htnPlans.find((p) => p.bot_name === active.bot_name && p.status === 'running') ??
@@ -54,14 +54,19 @@ export const AgentsView: React.FC<Props> = ({
   const connectAgent = async (nameOverride?: string, roleOverride?: string) => {
     const finalName = (nameOverride ?? playerName).trim() || 'Kyro';
     const finalRole = roleOverride ?? role;
-    await joinAutonomousPlayer({
-      bot_name: finalName,
-      role: finalRole,
-      mc_addr: serverAddr.trim() || '127.0.0.1:25565',
-      mc_version: mcVersion,
-    });
-    setNotice(`Connecting Autonomous Player ${finalName} [${finalRole}] (${mcVersion})`);
-    onRefresh();
+    setErrorNotice('');
+    try {
+      await joinAutonomousPlayer({
+        bot_name: finalName,
+        role: finalRole,
+        mc_addr: serverAddr.trim() || '127.0.0.1:25565',
+        mc_version: mcVersion,
+      });
+      setNotice(`Connecting Autonomous Player ${finalName} [${finalRole}] (${mcVersion})`);
+      onRefresh();
+    } catch (err) {
+      setErrorNotice(err instanceof Error ? err.message : String(err));
+    }
   };
 
   return (
@@ -74,8 +79,20 @@ export const AgentsView: React.FC<Props> = ({
               Join full TCP Minecraft client companions onto 1.21.1 or 1.7.10 servers.
             </p>
           </div>
-          {notice && <span className="tag emerald">{notice}</span>}
+          <div className="row" style={{ flexWrap: 'wrap', gap: 6 }}>
+            {infraPeers.map((peer) => (
+              <span key={peer.bot_id} className="tag">
+                {formatBodyKind(peer.body_kind)}: {peer.bot_name}
+              </span>
+            ))}
+            {notice && <span className="tag emerald">{notice}</span>}
+          </div>
         </div>
+        {errorNotice && (
+          <div className="banner-error" role="alert" style={{ marginBottom: 10 }}>
+            {errorNotice}
+          </div>
+        )}
         <div className="row" style={{ flexWrap: 'wrap', gap: 10 }}>
           <form
             onSubmit={(e) => {
@@ -132,11 +149,13 @@ export const AgentsView: React.FC<Props> = ({
       <div className="master-detail">
         <div className="panel">
           <div className="panel-head">
-            <h2>Connected Squad ({bots.length})</h2>
+            <h2>Autonomous Squad ({workers.length})</h2>
           </div>
           <div className="stack-col">
-            {bots.length === 0 && <p className="subtext">No clients connected yet.</p>}
-            {bots.map((b) => (
+            {workers.length === 0 && (
+              <p className="subtext">No autonomous players connected yet. Use Quick Join or Connect above.</p>
+            )}
+            {workers.map((b) => (
               <button
                 key={b.bot_id}
                 type="button"
@@ -159,7 +178,7 @@ export const AgentsView: React.FC<Props> = ({
 
         <div className="panel">
           {!active ? (
-            <p className="subtext">Select an agent to inspect live vitals, autonomy role, HTN stages, and inventory.</p>
+            <p className="subtext">Connect or select an autonomous player to inspect vitals, HTN stages, and survival inventory.</p>
           ) : (
             <div className="stack-col">
               <div className="panel-head">
@@ -177,11 +196,16 @@ export const AgentsView: React.FC<Props> = ({
                         aria-label="Update role preset"
                         value={active.role.preset_name}
                         onChange={async (e) => {
-                          await updateBotRole(active.bot_name, {
-                            ...active.role,
-                            preset_name: e.target.value,
-                          });
-                          onRefresh();
+                          setErrorNotice('');
+                          try {
+                            await updateBotRole(active.bot_name, {
+                              ...active.role,
+                              preset_name: e.target.value,
+                            });
+                            onRefresh();
+                          } catch (err) {
+                            setErrorNotice(err instanceof Error ? err.message : String(err));
+                          }
                         }}
                       >
                         {ROLE_PRESETS.map((r) => (
@@ -193,8 +217,13 @@ export const AgentsView: React.FC<Props> = ({
                       <button
                         type="button"
                         onClick={async () => {
-                          await toggleBotPause(active.bot_name, !active.paused);
-                          onRefresh();
+                          setErrorNotice('');
+                          try {
+                            await toggleBotPause(active.bot_name, !active.paused);
+                            onRefresh();
+                          } catch (err) {
+                            setErrorNotice(err instanceof Error ? err.message : String(err));
+                          }
                         }}
                       >
                         {active.paused ? 'Resume Autonomy' : 'Pause Autonomy'}
@@ -203,8 +232,13 @@ export const AgentsView: React.FC<Props> = ({
                         type="button"
                         className="danger"
                         onClick={async () => {
-                          await disconnectBot(active.bot_name);
-                          onRefresh();
+                          setErrorNotice('');
+                          try {
+                            await disconnectBot(active.bot_name);
+                            onRefresh();
+                          } catch (err) {
+                            setErrorNotice(err instanceof Error ? err.message : String(err));
+                          }
                         }}
                       >
                         Disconnect

@@ -28,6 +28,7 @@ boolean withDashboard = providers.gradleProperty('myriad.withDashboard').getOrEl
 boolean withLlm = providers.gradleProperty('myriad.withLlm').getOrElse(withStack.toString()).toBoolean()
 boolean withServer = providers.gradleProperty('myriad.withServer').getOrElse(withStack.toString()).toBoolean()
 boolean autoJoin = providers.gradleProperty('myriad.autoJoin').getOrElse(withServer.toString()).toBoolean()
+boolean autoSpawnSquad = providers.gradleProperty('myriad.autoSpawnSquad').getOrElse('true').toBoolean()
 
 java.toolchain.languageVersion = JavaLanguageVersion.of(21)
 tasks.withType(JavaCompile).configureEach {
@@ -92,6 +93,7 @@ unimined.minecraft {
                     "-Dmyriad.brainPort=${brainPort}",
                     "-Dmyriad.clientBotName=${devUsername}",
                     "-Dmyriad.autoStream=true",
+                    "-Dmyriad.autoSpawnSquad=${autoSpawnSquad}",
                     "-Dmyriad.devServerAddr=127.0.0.1:${serverPort}",
                     "-Dmyriad.autoConnectAddr=${autoJoin ? ('127.0.0.1:' + serverPort) : ''}"
             )
@@ -100,7 +102,8 @@ unimined.minecraft {
             jvmArgs(
                     '-Xmx2G',
                     "-Dmyriad.brainHost=${brainHost}",
-                    "-Dmyriad.brainPort=${brainPort}"
+                    "-Dmyriad.brainPort=${brainPort}",
+                    "-Dmyriad.autoSpawnSquad=${autoSpawnSquad}"
             )
         }
     }
@@ -351,11 +354,18 @@ tasks.matching { it.name == 'runServer' }.configureEach {
 
 def userHome = new File(System.getProperty('user.home'))
 def findCargo = {
-    resolveExecutable('cargo', [
+    String cargoHome = System.getenv('CARGO_HOME')
+    List<File> extra = []
+    if (cargoHome != null && !cargoHome.trim().isEmpty()) {
+        extra << new File(cargoHome.trim(), 'bin')
+    }
+    extra.addAll([
             new File(userHome, '.cargo/bin'),
+            new File('/opt/cargo/bin'),
             new File('/usr/local/bin'),
             new File('/usr/bin')
     ])
+    resolveExecutable('cargo', extra)
 }
 def findNpm = {
     resolveExecutable('npm', [
@@ -452,6 +462,49 @@ def stopStalePidFile = { File pidFile ->
     pidFile.delete()
 }
 
+def killStaleMyriadStack = { File pidFile ->
+    stopStalePidFile(pidFile)
+    long selfPid = ProcessHandle.current().pid()
+    ProcessHandle.allProcesses().forEach { ProcessHandle ph ->
+        if (ph.pid() == selfPid) return
+        String cmd = ph.info().command().orElse('').toLowerCase(Locale.ROOT).replace('\\', '/')
+        String cl = ph.info().commandLine().orElse('').toLowerCase(Locale.ROOT).replace('\\', '/')
+        String combined = cmd + ' ' + cl
+        boolean isMyriadBin = cmd.endsWith('/myriad') || cmd.endsWith('/myriad.exe')
+                || cl.contains('/target/release/myriad') || cl.contains('/target/debug/myriad')
+        if (isMyriadBin
+                || combined.contains('myriad_llm.app:app')
+                || combined.contains('myriad-server.args')
+                || (combined.contains('vite') && combined.contains(vitePort.toString()))) {
+            println "[Myriad] Stopping stale stack process PID ${ph.pid()} (${cmd ?: cl})"
+            ph.descendants().forEach { ProcessHandle c -> try { c.destroy() } catch (Exception ignored) {} }
+            try { ph.destroy() } catch (Exception ignored) {}
+            try { ph.onExit().get(2L, TimeUnit.SECONDS) } catch (Exception ignored) {}
+            if (ph.alive) {
+                ph.descendants().forEach { ProcessHandle c -> try { c.destroyForcibly() } catch (Exception ignored) {} }
+                try { ph.destroyForcibly() } catch (Exception ignored) {}
+            }
+        }
+    }
+    if (isWindows) {
+        try {
+            new ProcessBuilder('taskkill', '/F', '/IM', 'myriad.exe', '/T').redirectErrorStream(true).start().waitFor(4L, TimeUnit.SECONDS)
+        } catch (Exception ignored) {
+        }
+        if (isTcpOpen(brainHost, brainPort) || isTcpOpen('127.0.0.1', httpPort) || isTcpOpen('127.0.0.1', serverPort)) {
+            try {
+                String ps = "Get-NetTCPConnection -LocalPort ${brainPort},${httpPort},${llmPort},${vitePort},${serverPort} -State Listen -ErrorAction SilentlyContinue | Select-Object -ExpandProperty OwningProcess -Unique | ForEach-Object { if (\$_ -and \$_ -ne \$PID) { Stop-Process -Id \$_ -Force -ErrorAction SilentlyContinue } }"
+                new ProcessBuilder('powershell', '-NoProfile', '-Command', ps).redirectErrorStream(true).start().waitFor(4L, TimeUnit.SECONDS)
+            } catch (Exception ignored) {
+            }
+        }
+    }
+    long deadline = System.currentTimeMillis() + 4000L
+    while (System.currentTimeMillis() < deadline && (isTcpOpen(brainHost, brainPort) || isTcpOpen('127.0.0.1', httpPort))) {
+        Thread.sleep(150L)
+    }
+}
+
 tasks.matching { it.name == 'runClient' }.configureEach {
     def srvTaskProvider = project.tasks.named('runServer', org.gradle.api.tasks.JavaExec)
     if (withStack && withServer) {
@@ -460,6 +513,23 @@ tasks.matching { it.name == 'runClient' }.configureEach {
     finalizedBy 'stopMyriadStack'
 
     doFirst {
+        List<String> patchedArgs = new ArrayList<>((args ?: []).collect { it.toString() })
+        int uIdx = patchedArgs.indexOf('--username')
+        if (uIdx >= 0 && uIdx + 1 < patchedArgs.size()) {
+            patchedArgs.set(uIdx + 1, devUsername)
+        } else {
+            patchedArgs.add('--username')
+            patchedArgs.add(devUsername)
+        }
+        int tokIdx = patchedArgs.indexOf('--accessToken')
+        String tokVal = (tokIdx >= 0 && tokIdx + 1 < patchedArgs.size()) ? patchedArgs.get(tokIdx + 1) : ''
+        boolean offlineToken = tokVal == null || tokVal.trim().length() < 32
+        int typeIdx = patchedArgs.indexOf('--userType')
+        if (offlineToken && typeIdx >= 0 && typeIdx + 1 < patchedArgs.size()) {
+            patchedArgs.set(typeIdx + 1, 'legacy')
+        }
+        setArgs(patchedArgs)
+
         if (!withStack) {
             println '[Myriad] Starting Fabric 1.21.1 Client ONLY (-Pmyriad.withStack=false).'
             return
@@ -470,30 +540,7 @@ tasks.matching { it.name == 'runClient' }.configureEach {
         File pidFile = file('run/stack-pids.txt')
         boolean reuseStack = providers.gradleProperty('myriad.reuseStack').getOrElse('false').toBoolean()
         if (!reuseStack) {
-            stopStalePidFile(pidFile)
-            if (isTcpOpen(brainHost, brainPort) || isTcpOpen('127.0.0.1', vitePort) || isTcpOpen('127.0.0.1', serverPort)) {
-                println '[Myriad] Checking for stale background processes on dev ports...'
-                ProcessHandle.allProcesses().forEach { ProcessHandle ph ->
-                    java.util.Optional<String> cmdOpt = ph.info().commandLine()
-                    if (cmdOpt.present) {
-                        String cl = cmdOpt.get()
-                        if (cl.contains('target/release/myriad') || cl.contains('target\\release\\myriad')
-                                || cl.contains('myriad_llm.app:app')
-                                || cl.contains('myriad-server.args')
-                                || (cl.contains('vite') && cl.contains(vitePort.toString()))) {
-                            println "[Myriad] Stopping orphaned stack process PID ${ph.pid()}"
-                            ph.descendants().forEach { ProcessHandle c -> try { c.destroy() } catch (Exception ignored) {} }
-                            try { ph.destroy() } catch (Exception ignored) {}
-                            try { ph.onExit().get(2L, TimeUnit.SECONDS) } catch (Exception ignored) {}
-                            if (ph.alive) {
-                                ph.descendants().forEach { ProcessHandle c -> try { c.destroyForcibly() } catch (Exception ignored) {} }
-                                try { ph.destroyForcibly() } catch (Exception ignored) {}
-                            }
-                        }
-                    }
-                }
-                Thread.sleep(600L)
-            }
+            killStaleMyriadStack(pidFile)
         }
 
         File cargoExe = findCargo()
@@ -641,6 +688,9 @@ tasks.matching { it.name == 'runClient' }.configureEach {
                 if (!srvJvm.any { it.startsWith('-Dmyriad.brainPort=') }) {
                     srvJvm << "-Dmyriad.brainPort=${brainPort}".toString()
                 }
+                if (!srvJvm.any { it.startsWith('-Dmyriad.autoSpawnSquad=') }) {
+                    srvJvm << "-Dmyriad.autoSpawnSquad=${autoSpawnSquad}".toString()
+                }
 
                 List<String> srvProgramArgs = (srvTask.args ?: []).collect { expandProps(it.toString()) }
                 if (!srvProgramArgs.contains('nogui')) {
@@ -735,6 +785,7 @@ tasks.register('runBrain') {
     group = 'myriad'
     description = 'Builds dashboard/myriad if needed and runs Central Rust Brain + Static Dashboard (:8080 / :9400).'
     doLast {
+        killStaleMyriadStack(file('run/stack-pids.txt'))
         File npmExe = findNpm()
         File cargoExe = findCargo()
         ensureDashboardBuilt(npmExe)

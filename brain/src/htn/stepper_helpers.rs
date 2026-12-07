@@ -67,7 +67,7 @@ pub fn step_navigate_near(
     let dz = bot.pos.z - (eff_target.z as f64 + 0.5);
     let horiz = (dx * dx + dz * dz).sqrt();
     let dist = (dx * dx + dy * dy + dz * dz).sqrt();
-    let max_ticks = (dist * 10.0).clamp(48.0, 400.0) as u32;
+    let max_ticks = (dist * 10.0 + 180.0).clamp(180.0, 600.0) as u32;
 
     if first_tick || (plan.step_ticks % 10 == 0 && horiz > radius as f64 + 0.8) {
         let waypoints = compute_resilient_waypoints_with_caps(
@@ -150,6 +150,16 @@ pub fn step_follow_or_guard(
     }
 }
 
+pub struct GatherStepOut {
+    pub done: bool,
+    pub aborted_not_found: bool,
+    pub gathered: u32,
+    pub active_block: Option<BlockPos>,
+    pub dig_ticks_left: u8,
+    pub pickup_target: Option<BlockPos>,
+}
+
+#[allow(clippy::too_many_arguments)]
 pub fn step_gather_loop(
     plan: &HtnPlan,
     bot: &ConnectedBotState,
@@ -159,36 +169,120 @@ pub fn step_gather_loop(
     target_qty: u32,
     mut gathered: u32,
     mut active_block: Option<BlockPos>,
+    mut dig_ticks_left: u8,
+    mut pickup_target: Option<BlockPos>,
     seq: &mut impl FnMut() -> u64,
     out: &mut Vec<WireMessage>,
-) -> (bool, u32, Option<BlockPos>) {
+) -> GatherStepOut {
+    let is_protocol = bot.body_kind == myriad_wire::BodyKind::Protocol;
+
+    if let Some(ppos) = pickup_target {
+        let dx = bot.pos.x - (ppos.x as f64 + 0.5);
+        let dz = bot.pos.z - (ppos.z as f64 + 0.5);
+        let h_dist = (dx * dx + dz * dz).sqrt();
+        if (h_dist <= 1.35 && (bot.pos.y - ppos.y as f64).abs() <= 1.8) || dig_ticks_left == 0 {
+            pickup_target = None;
+            dig_ticks_left = 0;
+            gathered += 1;
+            if gathered >= target_qty {
+                out.push(WireMessage::SetWaypointPath {
+                    path_id: seq(),
+                    dimension: plan.dimension.clone(),
+                    nodes: vec![],
+                });
+                return GatherStepOut {
+                    done: true,
+                    aborted_not_found: false,
+                    gathered,
+                    active_block,
+                    dig_ticks_left,
+                    pickup_target,
+                };
+            }
+        } else {
+            dig_ticks_left -= 1;
+            if dig_ticks_left % 3 == 2 {
+                let waypoints = compute_resilient_waypoints_with_caps(
+                    world, &bot.dimension, bot.pos, ppos, 0, caps,
+                );
+                if !waypoints.is_empty() {
+                    out.push(WireMessage::SetWaypointPath {
+                        path_id: seq(),
+                        dimension: plan.dimension.clone(),
+                        nodes: waypoints,
+                    });
+                }
+            }
+            return GatherStepOut {
+                done: false,
+                aborted_not_found: false,
+                gathered,
+                active_block,
+                dig_ticks_left,
+                pickup_target,
+            };
+        }
+    }
+
     if active_block.is_none() {
         let found = world
-            .find_nearest_block_matching(&bot.dimension, bot.pos.to_block_pos(), item_query, 24, 10)
+            .find_nearest_block_matching(&bot.dimension, bot.pos.to_block_pos(), item_query, 64, 28)
             .or_else(|| {
-                if item_query.ends_with("_log") {
-                    world.find_nearest_block_matching(&bot.dimension, bot.pos.to_block_pos(), "_log", 24, 10)
+                if item_query.contains("log") || item_query.contains("wood") {
+                    world.find_nearest_block_matching(&bot.dimension, bot.pos.to_block_pos(), "_log", 64, 28)
                 } else {
                     None
                 }
             });
         if let Some((found_pos, _)) = found {
-            active_block = Some(found_pos);
+            let mut dig_target = found_pos;
+            if bot.pos.y > found_pos.y as f64 + 0.8 {
+                let top_y = (bot.pos.y.floor() as i32 + 1).min(found_pos.y + 5);
+                for cy in (found_pos.y + 1..=top_y).rev() {
+                    let cand = BlockPos::new(found_pos.x, cy, found_pos.z);
+                    if let Some(prof) = world.get_block(&bot.dimension, cand) {
+                        if prof.is_solid() && prof.block_id.contains("leaves") {
+                            dig_target = cand;
+                            break;
+                        }
+                    }
+                }
+            }
+            active_block = Some(dig_target);
+            dig_ticks_left = 0;
             let waypoints = compute_resilient_waypoints_with_caps(
-                world, &bot.dimension, bot.pos, found_pos, 2, caps,
+                world, &bot.dimension, bot.pos, dig_target, 2, caps,
             );
-            out.push(WireMessage::SetWaypointPath {
-                path_id: seq(),
-                dimension: plan.dimension.clone(),
-                nodes: waypoints,
-            });
-        } else if plan.step_ticks % 4 == 1 {
-            let q = if plan.step_ticks >= 5 && item_query.ends_with("_log") { "log" } else { item_query };
+            if !waypoints.is_empty() {
+                out.push(WireMessage::SetWaypointPath {
+                    path_id: seq(),
+                    dimension: plan.dimension.clone(),
+                    nodes: waypoints,
+                });
+            }
+        } else if plan.step_ticks == 4 {
+            let explore_pos = BlockPos::new(bot.pos.x.round() as i32 + 20, bot.pos.y.round() as i32, bot.pos.z.round() as i32 + 20);
+            let waypoints = compute_resilient_waypoints_with_caps(
+                world, &bot.dimension, bot.pos, explore_pos, 2, caps,
+            );
+            if !waypoints.is_empty() {
+                out.push(WireMessage::SetWaypointPath {
+                    path_id: seq(),
+                    dimension: plan.dimension.clone(),
+                    nodes: waypoints,
+                });
+            }
+        } else if plan.step_ticks % 6 == 1 {
+            let q = if plan.step_ticks >= 7 && (item_query.contains("log") || item_query.contains("wood")) {
+                "log"
+            } else {
+                item_query
+            };
             out.push(WireMessage::UniversalCommand {
                 action_id: seq(),
                 action_kind: "bot.gather_nearest".into(),
                 payload_json: serde_json::json!({
-                    "query": q, "radius": 24, "mineIfInReach": true
+                    "query": q, "radius": 32, "mineIfInReach": true
                 })
                 .to_string(),
             });
@@ -196,45 +290,93 @@ pub fn step_gather_loop(
     }
 
     if let Some(target_pos) = active_block {
-        let d = bot.pos.distance(Vec3d::new(
+        let eye = Vec3d::new(bot.pos.x, bot.pos.y + 1.62, bot.pos.z);
+        let d = eye.distance(Vec3d::new(
             target_pos.x as f64 + 0.5,
             target_pos.y as f64 + 0.5,
             target_pos.z as f64 + 0.5,
         ));
-        if d <= 4.2 {
-            out.push(WireMessage::MotorCommand {
-                action_id: seq(),
-                kind: MotorKind::DigBlock,
-                pos: Some(target_pos),
-                face: Some(BlockFace::Up),
-                block_state: None,
-                entity_id: None,
-                hotbar_slot: None,
-                look_yaw: bot.yaw,
-                look_pitch: bot.pitch,
-            });
-            world.set_block(&bot.dimension, target_pos, myriad_nav::BlockProfile::air());
-            gathered += 1;
-            active_block = None;
-        } else if plan.step_ticks % 10 == 0 {
-            let waypoints = compute_resilient_waypoints_with_caps(
-                world, &bot.dimension, bot.pos, target_pos, 2, caps,
-            );
-            out.push(WireMessage::SetWaypointPath {
-                path_id: seq(),
-                dimension: plan.dimension.clone(),
-                nodes: waypoints,
-            });
+        if d <= 4.3 {
+            if dig_ticks_left == 0 {
+                out.push(WireMessage::SetWaypointPath {
+                    path_id: seq(),
+                    dimension: plan.dimension.clone(),
+                    nodes: vec![],
+                });
+                out.push(WireMessage::MotorCommand {
+                    action_id: seq(),
+                    kind: MotorKind::DigBlock,
+                    pos: Some(target_pos),
+                    face: Some(BlockFace::Up),
+                    block_state: None,
+                    entity_id: None,
+                    hotbar_slot: None,
+                    look_yaw: bot.yaw,
+                    look_pitch: bot.pitch,
+                });
+                dig_ticks_left = if is_protocol { 18 } else { 1 };
+            } else {
+                dig_ticks_left -= 1;
+                let server_broken = world
+                    .get_block(&bot.dimension, target_pos)
+                    .map(|b| !b.is_solid())
+                    .unwrap_or(false);
+                if server_broken || dig_ticks_left == 0 {
+                    let was_target_material = world
+                        .get_block(&bot.dimension, target_pos)
+                        .map(|p| {
+                            let bid = p.block_id.to_ascii_lowercase();
+                            let ql = item_query.to_ascii_lowercase();
+                            bid.contains(&ql) || ((ql.contains("log") || ql.contains("wood")) && bid.contains("log"))
+                        })
+                        .unwrap_or(true);
+                    world.set_block(&bot.dimension, target_pos, myriad_nav::BlockProfile::air());
+                    active_block = None;
+                    if !was_target_material {
+                        dig_ticks_left = 0;
+                    } else if is_protocol {
+                        pickup_target = Some(target_pos);
+                        dig_ticks_left = 12;
+                        let waypoints = compute_resilient_waypoints_with_caps(
+                            world, &bot.dimension, bot.pos, target_pos, 0, caps,
+                        );
+                        if !waypoints.is_empty() {
+                            out.push(WireMessage::SetWaypointPath {
+                                path_id: seq(),
+                                dimension: plan.dimension.clone(),
+                                nodes: waypoints,
+                            });
+                        }
+                    } else {
+                        gathered += 1;
+                        dig_ticks_left = 0;
+                    }
+                }
+            }
+        } else {
+            dig_ticks_left = 0;
+            if plan.step_ticks % 8 == 0 {
+                let waypoints = compute_resilient_waypoints_with_caps(
+                    world, &bot.dimension, bot.pos, target_pos, 2, caps,
+                );
+                if !waypoints.is_empty() {
+                    out.push(WireMessage::SetWaypointPath {
+                        path_id: seq(),
+                        dimension: plan.dimension.clone(),
+                        nodes: waypoints,
+                    });
+                }
+            }
         }
     }
 
-    let not_found_timeout = active_block.is_none() && gathered == 0 && plan.step_ticks >= 16;
-    if gathered >= target_qty || plan.step_ticks >= 160 || not_found_timeout {
+    let not_found_timeout = active_block.is_none() && pickup_target.is_none() && gathered == 0 && plan.step_ticks >= 32;
+    if gathered >= target_qty || plan.step_ticks >= 480 || not_found_timeout {
         if not_found_timeout {
             let short = item_query.split(':').next_back().unwrap_or(item_query).replace('_', " ");
             out.push(WireMessage::SendChatOut {
                 message: format!(
-                    "[{}] Didn't spot any {} nearby right now - ask me to explore further if needed.",
+                    "[{}] Didn't spot any {} within 64 blocks right now - guide me near trees or ask me to explore.",
                     bot.bot_name, short
                 ),
             });
@@ -244,9 +386,23 @@ pub fn step_gather_loop(
             dimension: plan.dimension.clone(),
             nodes: vec![],
         });
-        return (true, gathered, active_block);
+        return GatherStepOut {
+            done: true,
+            aborted_not_found: not_found_timeout,
+            gathered,
+            active_block,
+            dig_ticks_left,
+            pickup_target,
+        };
     }
-    (false, gathered, active_block)
+    GatherStepOut {
+        done: false,
+        aborted_not_found: false,
+        gathered,
+        active_block,
+        dig_ticks_left,
+        pickup_target,
+    }
 }
 
 pub fn step_explore(

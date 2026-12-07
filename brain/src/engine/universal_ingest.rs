@@ -16,6 +16,30 @@ impl BrainEngine {
             .unwrap_or_else(|_| serde_json::json!({ "raw": payload_json }));
         let now = Self::now_ms();
         match state_kind {
+            "server_ready" => {
+                let mc_addr = parsed.get("mc_addr").and_then(|v| v.as_str()).unwrap_or("").trim().to_string();
+                let mc_version = parsed.get("mc_version").and_then(|v| v.as_str()).unwrap_or("1.21.1").to_string();
+                let auto_spawn = parsed.get("auto_spawn").and_then(|v| v.as_bool()).unwrap_or(true);
+                if !mc_addr.is_empty() {
+                    *self.active_mc_server.write() = Some((mc_addr.clone(), mc_version.clone()));
+                    if auto_spawn && self.autonomous_bot_names().is_empty() {
+                        let brain_addr = self.wire_addr_advertised.read().clone();
+                        for (bname, brole) in [("Kyro", "miner"), ("Kingo", "scout")] {
+                            if self.spawner.spawn_protocol_bot(
+                                bname.to_string(),
+                                brole.to_string(),
+                                mc_addr.clone(),
+                                mc_version.clone(),
+                                brain_addr.clone(),
+                                None,
+                            ).is_ok() {
+                                self.notify_coordinators_agent(bname, true);
+                            }
+                        }
+                        self.push_chat("Myriad", "[Myriad] Autonomous squad Kyro & Kingo joining world.", "alert");
+                    }
+                }
+            }
             "request_client_join" => {
                 let name = parsed.get("name").and_then(|v| v.as_str()).unwrap_or("Kyro").to_string();
                 let role = parsed.get("role").and_then(|v| v.as_str()).unwrap_or("miner").to_string();

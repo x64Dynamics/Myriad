@@ -62,6 +62,8 @@ pub struct BrainEngine {
     pub htn_plans: DashMap<String, HtnPlan>,
     pub pending_approvals: DashMap<String, PendingApprovalRecord>,
     pub autonomy_cooldown_until_ms: DashMap<String, u64>,
+    pub recent_wire_chats: DashMap<(String, String), u64>,
+    pub active_mc_server: RwLock<Option<(String, String)>>,
     pub messaging_bridges: RwLock<Vec<Arc<dyn MessagingBridge>>>,
     pub spawner: Arc<BotSpawner>,
     pub wire_addr_advertised: RwLock<String>,
@@ -112,6 +114,8 @@ impl BrainEngine {
             htn_plans: DashMap::new(),
             pending_approvals: DashMap::new(),
             autonomy_cooldown_until_ms: DashMap::new(),
+            recent_wire_chats: DashMap::new(),
+            active_mc_server: RwLock::new(None),
             messaging_bridges: RwLock::new(Vec::new()),
             spawner: Arc::new(BotSpawner::default()),
             wire_addr_advertised: RwLock::new("127.0.0.1:9400".to_string()),
@@ -156,6 +160,59 @@ impl BrainEngine {
             );
         }
         engine
+    }
+
+    pub fn is_non_human_agent_name(&self, name: &str) -> bool {
+        let trimmed = name.trim();
+        if trimmed.is_empty() {
+            return false;
+        }
+        if matches!(trimmed.to_ascii_lowercase().as_str(), "myriad" | "safety gate" | "bot" | "server") {
+            return true;
+        }
+        if self.bots.iter().any(|b| {
+            b.body_kind != BodyKind::HumanClient
+                && (b.bot_name.eq_ignore_ascii_case(trimmed) || b.bot_id.eq_ignore_ascii_case(trimmed))
+        }) {
+            return true;
+        }
+        self.spawner
+            .list_spawned()
+            .iter()
+            .any(|h| h.bot_name.eq_ignore_ascii_case(trimmed))
+    }
+
+    pub fn should_ignore_inbound_wire_chat(&self, sender: &str, message: &str) -> bool {
+        let s_trim = sender.trim();
+        let m_trim = message.trim();
+        if s_trim.is_empty() || m_trim.is_empty() {
+            return true;
+        }
+        if self.is_non_human_agent_name(s_trim) {
+            return true;
+        }
+        if let Some(after) = m_trim.strip_prefix('[') {
+            if let Some((prefix, _)) = after.split_once(']') {
+                let p_low = prefix.trim().to_ascii_lowercase();
+                if matches!(p_low.as_str(), "myriad" | "safety gate" | "kyro" | "kingo" | "scoutproto")
+                    || self.is_non_human_agent_name(prefix)
+                {
+                    return true;
+                }
+            }
+        }
+        let now = Self::now_ms();
+        let key = (s_trim.to_ascii_lowercase(), m_trim.to_string());
+        if let Some(prev) = self.recent_wire_chats.get(&key) {
+            if now.saturating_sub(*prev) < 800 {
+                return true;
+            }
+        }
+        if self.recent_wire_chats.len() > 64 {
+            self.recent_wire_chats.retain(|_, ts| now.saturating_sub(*ts) < 5_000);
+        }
+        self.recent_wire_chats.insert(key, now);
+        false
     }
 
     pub fn add_messaging_bridge(&self, bridge: Arc<dyn MessagingBridge>) {
@@ -212,11 +269,17 @@ impl BrainEngine {
         if msg.starts_with('[') {
             if let Some(close) = msg.find(']') {
                 let speaker = &msg[1..close];
+                let body_only = msg[close + 1..].trim_start();
                 if let Some(canonical) = self.resolve_bot_name(speaker) {
                     if let Some(bot) = self.bots.get(&canonical) {
                         if bot.body_kind != BodyKind::HumanClient && bot.body_kind != BodyKind::ServerPlugin {
                             if let Some(tx) = self.bot_senders.get(&canonical) {
-                                let _ = tx.send(WireMessage::SendChatOut { message: msg.to_string() });
+                                let out_text = if bot.body_kind == BodyKind::Protocol && !body_only.is_empty() {
+                                    body_only.to_string()
+                                } else {
+                                    msg.to_string()
+                                };
+                                let _ = tx.send(WireMessage::SendChatOut { message: out_text });
                                 return;
                             }
                         }

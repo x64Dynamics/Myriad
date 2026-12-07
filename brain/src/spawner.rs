@@ -65,10 +65,19 @@ impl BotSpawner {
             role_preset: role,
             access_token,
         };
-        let client = ProtocolBotClient::new(cfg);
         self.handles.insert(bot_name, (handle_meta.clone(), tx));
         tokio::spawn(async move {
-            let _ = client.run_until_shutdown(rx).await;
+            loop {
+                if *rx.borrow() {
+                    break;
+                }
+                let client = ProtocolBotClient::new(cfg.clone());
+                let _ = client.run_until_shutdown(rx.clone()).await;
+                if *rx.borrow() {
+                    break;
+                }
+                tokio::time::sleep(std::time::Duration::from_millis(1500)).await;
+            }
         });
         Ok(handle_meta)
     }

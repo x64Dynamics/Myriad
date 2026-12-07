@@ -2,12 +2,44 @@ use super::procedural::parse_procedural_chain;
 use super::{IntentKind, OfflineNlu, ParsedIntent};
 use myriad_wire::{BlockPos, Vec3d};
 
+fn collapse_max_two(s: &str) -> String {
+    let mut out = String::with_capacity(s.len());
+    let mut prev = '\0';
+    let mut run = 0u8;
+    for ch in s.chars() {
+        if ch == prev {
+            run = run.saturating_add(1);
+            if run <= 2 {
+                out.push(ch);
+            }
+        } else {
+            prev = ch;
+            run = 1;
+            out.push(ch);
+        }
+    }
+    out
+}
+
+fn collapse_all_repeats(s: &str) -> String {
+    let mut out = String::with_capacity(s.len());
+    let mut prev = '\0';
+    for ch in s.chars() {
+        if ch != prev {
+            prev = ch;
+            out.push(ch);
+        }
+    }
+    out
+}
+
 pub fn parse_rules(nlu: &OfflineNlu, raw: &str) -> ParsedIntent {
-    let cleaned = raw
+    let base_cleaned = raw
         .trim()
         .trim_start_matches("!myriad ")
         .trim_start_matches('/')
         .to_ascii_lowercase();
+    let cleaned = collapse_max_two(&base_cleaned);
     let tokens: Vec<&str> = cleaned.split_whitespace().collect();
 
     let target_bot = extract_target_bot(nlu, &cleaned, &tokens);
@@ -47,7 +79,9 @@ pub fn parse_rules(nlu: &OfflineNlu, raw: &str) -> ParsedIntent {
     if cleaned.starts_with("pause") || cleaned.contains("stop working") || cleaned.contains("halt") {
         return make_intent(IntentKind::PauseBot, 0.95, target_bot, raw, &["control"]);
     }
+    let first_sq = tokens.first().map(|t| collapse_all_repeats(t)).unwrap_or_default();
     if cleaned == "stop"
+        || first_sq == "stop"
         || cleaned.starts_with("stop ")
         || cleaned.contains("cancel")
         || cleaned.contains("stand down")
@@ -260,9 +294,11 @@ pub fn parse_rules(nlu: &OfflineNlu, raw: &str) -> ParsedIntent {
     }
 
     let is_greeting = tokens.iter().any(|t| {
+        let stripped = t.trim_matches(|c: char| !c.is_alphanumeric());
+        let norm = collapse_all_repeats(stripped);
         matches!(
-            t.trim_matches(|c: char| !c.is_alphanumeric()),
-            "hi" | "hey" | "hello" | "yo" | "sup" | "morning" | "evening" | "thanks" | "thank" | "ty" | "gg" | "nice"
+            norm.as_str(),
+            "hi" | "hey" | "helo" | "yo" | "sup" | "morning" | "evening" | "thanks" | "thank" | "ty" | "gg" | "nice"
         )
     });
     let is_question = cleaned.ends_with('?') || cleaned.contains("how are you") || cleaned.contains("what's up")

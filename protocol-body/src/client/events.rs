@@ -63,6 +63,7 @@ pub async fn process_inbound_event(
             if (flags & 0x04) != 0 { physics.pos.z += z; } else { physics.pos.z = z; }
             if (flags & 0x08) != 0 { physics.yaw += yaw; } else { physics.yaw = yaw; }
             if (flags & 0x10) != 0 { physics.pitch += pitch; } else { physics.pitch = pitch; }
+            physics.vel = myriad_wire::Vec3d::new(0.0, 0.0, 0.0);
             if schema.has_configuration_state {
                 if let Some(tid) = teleport_id {
                     let mut ab = Vec::new();
@@ -70,23 +71,35 @@ pub async fn process_inbound_event(
                     let _ = write_framed_mc_packet_enc(mc_wr, 0x00, &ab, comp_thresh, enc_cipher).await;
                 }
             }
+            let pbody = super::encode_client_pos_look(schema, physics);
+            let _ = write_framed_mc_packet_enc(
+                mc_wr,
+                schema.c2s_id("player_position_look"),
+                &pbody,
+                comp_thresh,
+                enc_cipher,
+            )
+            .await;
         }
         McInbound::ChunkUpdates { updates, deltas } => {
             if !*using_real_chunks {
                 grid.blocks.clear();
+                grid.hardness.clear();
                 *using_real_chunks = true;
             }
-            apply_chunk_grid_updates(grid, &updates);
+            apply_chunk_grid_updates(grid, &updates, &deltas);
+            let bot_cx = (physics.pos.x.floor() as i32).div_euclid(16);
+            let bot_cz = (physics.pos.z.floor() as i32).div_euclid(16);
             for d in deltas {
-                let _ = write_async_frame(br_wr, d.opcode(), &d.encode_payload()).await;
+                if let WireMessage::ChunkSectionDelta { cx, cz, .. } = &d {
+                    if (cx - bot_cx).abs() <= 5 && (cz - bot_cz).abs() <= 5 {
+                        let _ = write_async_frame(br_wr, d.opcode(), &d.encode_payload()).await;
+                    }
+                }
             }
         }
         McInbound::BlockChange { pos, block_id, traits, hardness_millis } => {
-            if (traits & block_traits::AIR) != 0 {
-                grid.blocks.remove(&pos);
-            } else {
-                grid.set_traits(pos, traits);
-            }
+            grid.set_block(pos, traits, hardness_millis);
             let upd = WireMessage::BlockUpdate {
                 dimension: "minecraft:overworld".into(),
                 pos,
@@ -209,12 +222,45 @@ pub async fn process_inbound_event(
     }
 }
 
-fn apply_chunk_grid_updates(grid: &mut LocalBlockGrid, updates: &[(BlockPos, u32)]) {
-    for &(pos, traits) in updates {
-        if (traits & block_traits::AIR) != 0 {
-            grid.blocks.remove(&pos);
-        } else {
-            grid.blocks.insert(pos, traits);
+fn apply_chunk_grid_updates(
+    grid: &mut LocalBlockGrid,
+    updates: &[(BlockPos, u32)],
+    deltas: &[WireMessage],
+) {
+    if deltas.is_empty() {
+        for &(pos, traits) in updates {
+            if (traits & block_traits::AIR) != 0 {
+                if !grid.blocks.is_empty() {
+                    grid.remove_block(pos);
+                }
+            } else {
+                grid.set_traits(pos, traits);
+            }
+        }
+        return;
+    }
+    for d in deltas {
+        if let WireMessage::ChunkSectionDelta { cx, cy, cz, palette, indices, .. } = d {
+            let check_air = !grid.blocks.is_empty();
+            for (i, &pidx) in indices.iter().enumerate() {
+                if let Some(entry) = palette.get(pidx as usize) {
+                    if (entry.traits & block_traits::AIR) != 0 {
+                        if check_air {
+                            let ly = ((i >> 8) & 0xF) as i32;
+                            let lz = ((i >> 4) & 0xF) as i32;
+                            let lx = (i & 0xF) as i32;
+                            let pos = BlockPos::new(cx * 16 + lx, cy * 16 + ly, cz * 16 + lz);
+                            grid.remove_block(pos);
+                        }
+                    } else {
+                        let ly = ((i >> 8) & 0xF) as i32;
+                        let lz = ((i >> 4) & 0xF) as i32;
+                        let lx = (i & 0xF) as i32;
+                        let pos = BlockPos::new(cx * 16 + lx, cy * 16 + ly, cz * 16 + lz);
+                        grid.set_block(pos, entry.traits, entry.hardness_millis);
+                    }
+                }
+            }
         }
     }
 }

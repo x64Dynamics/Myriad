@@ -76,10 +76,12 @@ async fn handle_wire_client(engine: Arc<BrainEngine>, stream: TcpStream) -> Resu
         if let Ok(msg) = WireMessage::decode_payload(opcode, &payload) {
             match msg {
                 WireMessage::ChatInbound { sender, message, sender_pos, dimension, .. } => {
-                    let eng = Arc::clone(&engine);
-                    tokio::spawn(async move {
-                        let _ = eng.process_command(&sender, &message, sender_pos, &dimension).await;
-                    });
+                    if !engine.should_ignore_inbound_wire_chat(&sender, &message) {
+                        let eng = Arc::clone(&engine);
+                        tokio::spawn(async move {
+                            let _ = eng.process_command(&sender, &message, sender_pos, &dimension).await;
+                        });
+                    }
                 }
                 other => {
                     if let Some(replies) = engine.handle_wire_message(&bot_name, other) {

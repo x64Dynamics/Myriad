@@ -56,7 +56,7 @@ pub fn compile_from_contract(
             steps.push(make_step(format!("Equip {tool}"), HtnStageKind::EquipTool { category: tool.into() }));
             steps.push(make_step(
                 format!("Gather {qty}x {short}"),
-                HtnStageKind::GatherBlockLoop { item_query: item_id.clone(), target_qty: (*qty).clamp(1, 64), gathered: 0, active_block: None },
+                HtnStageKind::GatherBlockLoop { item_query: item_id.clone(), target_qty: (*qty).clamp(1, 64), gathered: 0, active_block: None, dig_ticks_left: 0, pickup_target: None },
             ));
         }
         ContractKind::ProceduralSteps { steps: proc_steps } => {
@@ -175,6 +175,8 @@ pub fn apply_craft_plan(
                     target_qty: (*raw_qty).clamp(1, 32),
                     gathered: 0,
                     active_block: None,
+                    dig_ticks_left: 0,
+                    pickup_target: None,
                 },
             ));
         }

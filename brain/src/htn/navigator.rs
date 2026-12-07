@@ -89,7 +89,13 @@ pub fn compute_resilient_waypoints_with_caps(
     let goal = GoalNear::new(dim.to_string(), snapped_target, radius);
     let astar_res = plan_path(world, dim, start_block, &goal, caps, &NavPlanConfig::default());
     if astar_res.waypoints.len() > 1 {
-        return astar_res.waypoints;
+        let mut wps = astar_res.waypoints;
+        if ((wps[0].pos.x as f64 + 0.5 - from.x).hypot(wps[0].pos.z as f64 + 0.5 - from.z)) < 0.85
+            && (wps[0].pos.y as f64 - from.y).abs() <= 1.5
+        {
+            wps.remove(0);
+        }
+        return wps;
     }
 
     let dx = (snapped_target.x as f64 + 0.5) - from.x;
@@ -182,7 +188,8 @@ pub fn find_surface_y_near(
     ref_y: i32,
     z: i32,
 ) -> Option<i32> {
-    for y in (ref_y - 6)..=(ref_y + 8) {
+    for dy in [0, 1, -1, 2, -2, 3, -3, 4, -4, 5, -5, 6, -6, 7, 8] {
+        let y = ref_y + dy;
         let ground = world.get_block(dim, BlockPos::new(x, y - 1, z))?;
         let feet = world.get_block(dim, BlockPos::new(x, y, z))?;
         let head = world.get_block(dim, BlockPos::new(x, y + 1, z))?;

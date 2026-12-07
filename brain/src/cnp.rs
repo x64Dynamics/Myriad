@@ -186,7 +186,7 @@ pub fn evaluate_bid(bot: &BotBidSnapshot, contract: &Contract) -> BidDecision {
         0.15
     };
     let dist_penalty = (dist / 400.0).min(0.45);
-    let preference_bonus = if explicitly_requested { 0.55 } else { 0.0 };
+    let preference_bonus = if explicitly_requested { 2.0 } else { 0.0 };
     let score = (role_w * 0.45) + idle_bonus + cap_fit + preference_bonus - dist_penalty;
 
     BidDecision::Accept {
@@ -331,7 +331,11 @@ pub fn run_contract_negotiation(
             dist,
             contract.created_at_ms,
         ));
-    } else if !bots.is_empty() {
+    } else if bots.is_empty() {
+        chat_announcements.push(
+            "[Myriad] No autonomous players are connected yet - click 'Connect Autonomous Player' on Dashboard or run '/myriad join Kyro'.".to_string(),
+        );
+    } else {
         chat_announcements.push(
             "[Myriad] Everyone is currently paused or offline for this task.".to_string(),
         );

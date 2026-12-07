@@ -163,6 +163,11 @@ impl BrainEngine {
             let plan_json = serde_json::to_string(plan_ref.value()).unwrap_or_default();
             drop(plan_ref);
 
+            let is_protocol = self
+                .bots
+                .get(&bot_name)
+                .map(|b| b.body_kind == BodyKind::Protocol)
+                .unwrap_or(false);
             if let Some(tx) = self.bot_senders.get(&bot_name) {
                 for w in wires {
                     if let WireMessage::SetWaypointPath { ref nodes, .. } = w {
@@ -170,11 +175,21 @@ impl BrainEngine {
                             bot.active_waypoints = nodes.clone();
                         }
                     }
-                    if let WireMessage::SendChatOut { ref message } = w {
-                        self.push_chat(&bot_name, message, "bot");
-                        self.social_states.entry(bot_name.clone()).or_default().record_reply(message, now);
+                    if let WireMessage::SendChatOut { mut message } = w {
+                        self.push_chat(&bot_name, &message, "bot");
+                        self.social_states.entry(bot_name.clone()).or_default().record_reply(&message, now);
+                        if is_protocol && message.starts_with('[') {
+                            if let Some(close) = message.find(']') {
+                                let body = message[close + 1..].trim_start();
+                                if !body.is_empty() {
+                                    message = body.to_string();
+                                }
+                            }
+                        }
+                        let _ = tx.send(WireMessage::SendChatOut { message });
+                    } else {
+                        let _ = tx.send(w);
                     }
-                    let _ = tx.send(w);
                 }
             }
 
@@ -214,22 +229,22 @@ impl BrainEngine {
         let id = format!("c-{}", self.next_seq());
         let (title, kind, domain, prio, req_space, override_target) = match &parsed.intent {
             IntentKind::ComeToPlayer => (format!("Come to {}", sender), ContractKind::MoveTo { pos, label: sender.to_string() }, SkillDomain::Courier, 8, false, Some(pos)),
-            IntentKind::GoToCoords { pos: target_p, label } => (format!("Walk to {}", label), ContractKind::MoveTo { pos: *target_p, label: label.clone() }, SkillDomain::Courier, 7, false, Some(*target_p)),
-            IntentKind::ExploreArea { radius, .. } => (format!("Explore {}m frontier", radius), ContractKind::ExploreArea { origin: pos.to_block_pos(), radius: *radius }, SkillDomain::Courier, 5, false, None),
+            IntentKind::GoToCoords { pos: target_p, label } => (format!("Walk to {}", label), ContractKind::MoveTo { pos: *target_p, label: label.clone() }, SkillDomain::Courier, 8, false, Some(*target_p)),
+            IntentKind::ExploreArea { radius, .. } => (format!("Explore {}m frontier", radius), ContractKind::ExploreArea { origin: pos.to_block_pos(), radius: *radius }, SkillDomain::Courier, 8, false, None),
             IntentKind::HuntHostiles { radius } => (format!("Hunt hostiles ({}m)", radius), ContractKind::HuntHostiles { radius: *radius }, SkillDomain::Combat, 8, false, None),
-            IntentKind::DropItems { item, qty } => (format!("Drop items to {}", sender), ContractKind::DropItems { player: sender.to_string(), item: item.clone(), qty: *qty }, SkillDomain::Courier, 7, false, Some(pos)),
+            IntentKind::DropItems { item, qty } => (format!("Drop items to {}", sender), ContractKind::DropItems { player: sender.to_string(), item: item.clone(), qty: *qty }, SkillDomain::Courier, 8, false, Some(pos)),
             IntentKind::CollectPlayerLoot => (format!("Collect dropped loot from {}", sender), ContractKind::CollectPlayerLoot { player: sender.to_string() }, SkillDomain::Courier, 7, true, Some(pos)),
-            IntentKind::BringItems { item, qty } => (format!("Deliver {}x {} to {}", qty, item, sender), ContractKind::BringItems { player: sender.to_string(), item_query: item.clone(), qty: *qty }, SkillDomain::Courier, 7, true, Some(pos)),
-            IntentKind::SortStorage { mode } => (format!("Sort base storage ({})", mode), ContractKind::SortStorage { container_pos: None, mode: mode.clone() }, SkillDomain::Courier, 5, false, None),
-            IntentKind::MineResource { item, qty } => (format!("Gather {}x {}", qty, item), ContractKind::MineResource { item_id: item.clone(), qty: *qty }, SkillDomain::Mining, 6, true, None),
-            IntentKind::QuarryArea { depth_y } => (format!("Excavate quarry (target Y={})", depth_y), ContractKind::BuildSchematic { name: "quarry".into(), origin: pos.to_block_pos() }, SkillDomain::Mining, 6, true, None),
-            IntentKind::BuildSchematic { name, origin } => (format!("Build schematic {}", name), ContractKind::BuildSchematic { name: name.clone(), origin: origin.unwrap_or_else(|| pos.to_block_pos()) }, SkillDomain::Building, 6, true, None),
-            IntentKind::WireRedstone { circuit, count } => (format!("Wire redstone {} (x{})", circuit, count), ContractKind::BuildSchematic { name: circuit.clone(), origin: pos.to_block_pos() }, SkillDomain::Redstone, 6, true, None),
-            IntentKind::DiagnoseRedstone { origin } => ("Diagnose redstone circuit".into(), ContractKind::DiagnoseRedstone { origin: origin.unwrap_or_else(|| pos.to_block_pos()) }, SkillDomain::Redstone, 6, false, None),
-            IntentKind::CraftItem { item, qty } => (format!("Craft {}x {}", qty, item), ContractKind::CraftAndStock { item_id: item.clone(), qty: *qty }, SkillDomain::TechFactory, 6, true, None),
-            IntentKind::BalanceFactory => ("Balance factory power & inputs".into(), ContractKind::BalanceFactory { area_origin: pos.to_block_pos() }, SkillDomain::TechFactory, 6, false, None),
-            IntentKind::HarvestFarm { crop } => ("Harvest & replant farm".into(), ContractKind::HarvestFarm { crop_filter: crop.clone() }, SkillDomain::Farming, 5, true, None),
-            IntentKind::RollVillager { enchantment, min_level } => (format!("Roll villager for {} {}", enchantment, min_level), ContractKind::RollVillager { enchantment: enchantment.clone(), min_level: *min_level }, SkillDomain::Building, 5, false, None),
+            IntentKind::BringItems { item, qty } => (format!("Deliver {}x {} to {}", qty, item, sender), ContractKind::BringItems { player: sender.to_string(), item_query: item.clone(), qty: *qty }, SkillDomain::Courier, 8, true, Some(pos)),
+            IntentKind::SortStorage { mode } => (format!("Sort base storage ({})", mode), ContractKind::SortStorage { container_pos: None, mode: mode.clone() }, SkillDomain::Courier, 8, false, None),
+            IntentKind::MineResource { item, qty } => (format!("Gather {}x {}", qty, item), ContractKind::MineResource { item_id: item.clone(), qty: *qty }, SkillDomain::Mining, 8, true, None),
+            IntentKind::QuarryArea { depth_y } => (format!("Excavate quarry (target Y={})", depth_y), ContractKind::BuildSchematic { name: "quarry".into(), origin: pos.to_block_pos() }, SkillDomain::Mining, 8, true, None),
+            IntentKind::BuildSchematic { name, origin } => (format!("Build schematic {}", name), ContractKind::BuildSchematic { name: name.clone(), origin: origin.unwrap_or_else(|| pos.to_block_pos()) }, SkillDomain::Building, 8, true, None),
+            IntentKind::WireRedstone { circuit, count } => (format!("Wire redstone {} (x{})", circuit, count), ContractKind::BuildSchematic { name: circuit.clone(), origin: pos.to_block_pos() }, SkillDomain::Redstone, 8, true, None),
+            IntentKind::DiagnoseRedstone { origin } => ("Diagnose redstone circuit".into(), ContractKind::DiagnoseRedstone { origin: origin.unwrap_or_else(|| pos.to_block_pos()) }, SkillDomain::Redstone, 8, false, None),
+            IntentKind::CraftItem { item, qty } => (format!("Craft {}x {}", qty, item), ContractKind::CraftAndStock { item_id: item.clone(), qty: *qty }, SkillDomain::TechFactory, 8, true, None),
+            IntentKind::BalanceFactory => ("Balance factory power & inputs".into(), ContractKind::BalanceFactory { area_origin: pos.to_block_pos() }, SkillDomain::TechFactory, 8, false, None),
+            IntentKind::HarvestFarm { crop } => ("Harvest & replant farm".into(), ContractKind::HarvestFarm { crop_filter: crop.clone() }, SkillDomain::Farming, 8, true, None),
+            IntentKind::RollVillager { enchantment, min_level } => (format!("Roll villager for {} {}", enchantment, min_level), ContractKind::RollVillager { enchantment: enchantment.clone(), min_level: *min_level }, SkillDomain::Building, 8, false, None),
             IntentKind::RescueTeammate { bot_name } => (format!("Rescue {}'s drops", bot_name), ContractKind::RescueTeammate { fallen_bot: bot_name.clone() }, SkillDomain::Combat, 9, true, None),
             IntentKind::FollowPlayer => (format!("Follow {}", sender), ContractKind::FollowPlayer { player: sender.to_string() }, SkillDomain::Courier, 8, false, Some(pos)),
             IntentKind::GuardPlayer => (format!("Guard {}", sender), ContractKind::GuardPlayer { player: sender.to_string() }, SkillDomain::Combat, 8, false, Some(pos)),

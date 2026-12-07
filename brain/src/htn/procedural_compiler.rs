@@ -52,6 +52,8 @@ pub fn append_procedural_steps(
                         target_qty,
                         gathered: 0,
                         active_block: None,
+                        dig_ticks_left: 0,
+                        pickup_target: None,
                     },
                 ));
             }

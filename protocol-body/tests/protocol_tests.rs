@@ -463,4 +463,51 @@ fn container_set_content_1211_decodes_real_items_without_fake_seed() {
     assert_eq!(sitem.unwrap().item_id, "minecraft:oak_log");
 }
 
+#[test]
+fn physics_climbs_multi_step_staircase_and_computes_survival_dig_ticks() {
+    use myriad_protocol_body::client::actions::compute_survival_dig_ticks;
+    use myriad_protocol_body::client::step_waypoint_steering;
+    use myriad_protocol_body::SmoothLookController;
+    use myriad_wire::{block_traits, WaypointNode};
+    use std::collections::VecDeque;
+
+    let mut grid = LocalBlockGrid::default();
+    grid.fill_ground(-4, 16, 63, -4, 4);
+    // Ascending 3-block terrain steps: x=3..4 at y=64, x=5..6 at y=65, x=7..10 at y=66
+    for y in [64] {
+        for x in 3..=10 { grid.set_solid(BlockPos::new(x, y, 0)); }
+    }
+    for x in 5..=10 { grid.set_solid(BlockPos::new(x, 65, 0)); }
+    for x in 7..=10 { grid.set_solid(BlockPos::new(x, 66, 0)); }
+
+    let mut phys = PhysicsBodyState {
+        pos: Vec3d::new(1.5, 64.0, 0.5),
+        on_ground: true,
+        ..Default::default()
+    };
+    let mut look = SmoothLookController::new(KinematicsPolicy::default(), -90.0, 0.0);
+    let mut wps = VecDeque::from([
+        WaypointNode { pos: BlockPos::new(3, 65, 0), movement_kind: MovementKindWire::Ascend, look_yaw: -90.0, look_pitch: 0.0, target_face: None },
+        WaypointNode { pos: BlockPos::new(5, 66, 0), movement_kind: MovementKindWire::Ascend, look_yaw: -90.0, look_pitch: 0.0, target_face: None },
+        WaypointNode { pos: BlockPos::new(8, 67, 0), movement_kind: MovementKindWire::Ascend, look_yaw: -90.0, look_pitch: 0.0, target_face: None },
+    ]);
+
+    for _ in 0..80 {
+        let inp = step_waypoint_steering(&mut wps, &mut phys, &mut look);
+        step_physics_tick(&mut phys, &inp, &grid);
+        if wps.is_empty() {
+            break;
+        }
+    }
+    assert!(
+        phys.pos.x >= 7.0 && phys.pos.y >= 66.9,
+        "Bot must physically climb 3-block hill, ended at {:?}",
+        phys.pos
+    );
+
+    let drv = PacketContainerDriver::default();
+    let log_ticks = compute_survival_dig_ticks(&drv, None, block_traits::LOG | block_traits::SOLID, Some(2000));
+    assert!(log_ticks >= 60, "Bare-hand oak_log break duration must be >= 60 ticks, got {log_ticks}");
+}
+
 

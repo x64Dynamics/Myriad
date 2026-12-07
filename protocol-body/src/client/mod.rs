@@ -27,7 +27,7 @@ use tokio::sync::watch;
 use actions::{
     handle_motor_command, send_container_click_packet, tick_pending_actions, BotActionState,
 };
-use events::{build_flat_chunk_delta, process_inbound_event};
+use events::process_inbound_event;
 use handshake::perform_mc_handshake;
 use inbound::{decode_play_packet, McInbound};
 use inventory::mc_container0_slot_from_logical;
@@ -122,9 +122,8 @@ impl ProtocolBotClient {
         }
 
         if !using_real_chunks {
-            grid.fill_ground(-32, 32, 63, -32, 32);
-            let init_chunk = build_flat_chunk_delta("minecraft:overworld", 0, 3, 0);
-            write_async_frame(&mut br_wr, init_chunk.opcode(), &init_chunk.encode_payload()).await?;
+            let floor_y = (physics.pos.y.floor() as i32) - 1;
+            grid.fill_ground(-64, 64, floor_y, -64, 64);
         }
 
         let inv_snap = WireMessage::InventorySnapshot {
@@ -139,7 +138,8 @@ impl ProtocolBotClient {
         let mut look = SmoothLookController::new(policy.clone(), physics.yaw, physics.pitch);
         let mut active_waypoints: VecDeque<WaypointNode> = VecDeque::new();
 
-        let (mc_evt_tx, mut mc_evt_rx) = tokio::sync::mpsc::channel::<McInbound>(256);
+        let (mc_evt_tx, mut mc_evt_rx) = tokio::sync::mpsc::unbounded_channel::<McInbound>();
+        let (fast_mc_tx, mut fast_mc_rx) = tokio::sync::mpsc::unbounded_channel::<McInbound>();
         let schema_mc = self.schema.clone();
         let self_name = self.config.bot_name.clone();
         let mut reader_dec = dec_cipher;
@@ -148,7 +148,16 @@ impl ProtocolBotClient {
                 read_framed_mc_packet_enc(&mut mc_rd, comp_thresh, &mut reader_dec).await
             {
                 for evt in decode_play_packet(pid, &body, &schema_mc, &self_name) {
-                    if mc_evt_tx.send(evt).await.is_err() {
+                    if matches!(
+                        evt,
+                        McInbound::KeepAlive(_)
+                            | McInbound::ChunkBatchFinished
+                            | McInbound::Teleport { .. }
+                    ) {
+                        if fast_mc_tx.send(evt).is_err() {
+                            return;
+                        }
+                    } else if mc_evt_tx.send(evt).is_err() {
                         return;
                     }
                 }
@@ -168,6 +177,9 @@ impl ProtocolBotClient {
 
         let mut tick_iv = tokio::time::interval(std::time::Duration::from_millis(50));
         let mut tick_count: u64 = 0;
+        let mut last_sent_pos = physics.pos;
+        let mut last_sent_yaw = physics.yaw;
+        let mut last_sent_pitch = physics.pitch;
         let mut manual_move = MoveInput::default();
         let mut manual_move_until_ms: u64 = 0;
         let mut proto_settings = serde_json::json!({
@@ -178,14 +190,15 @@ impl ProtocolBotClient {
 
         loop {
             tokio::select! {
+                biased;
                 _ = shutdown_rx.changed() => {
                     if *shutdown_rx.borrow() {
                         break;
                     }
                 }
-                Some(mc_evt) = mc_evt_rx.recv() => {
+                Some(fast_evt) = fast_mc_rx.recv() => {
                     process_inbound_event(
-                        mc_evt,
+                        fast_evt,
                         &self.schema,
                         &self.config.bot_id,
                         &self.config.bot_name,
@@ -200,7 +213,10 @@ impl ProtocolBotClient {
                         &mut act_state,
                     ).await;
                 }
-                Some(br_msg) = br_cmd_rx.recv() => {
+                br_msg_opt = br_cmd_rx.recv() => {
+                    let Some(br_msg) = br_msg_opt else {
+                        break;
+                    };
                     match br_msg {
                         WireMessage::BlockStateMap { mc_version, ranges } => {
                             apply_block_state_map(&mc_version, &ranges);
@@ -243,15 +259,88 @@ impl ProtocolBotClient {
                     tick_count += 1;
                     tick_pending_actions(
                         &mut mc_wr, &mut br_wr, &self.schema, comp_thresh, &mut enc_cipher,
-                        &mut act_state, tick_count,
+                        &mut act_state, &mut grid, tick_count,
                     ).await?;
 
-                    let move_in = if now_ms() < manual_move_until_ms {
+                    let mut move_in = if act_state.pending_dig.is_some() {
+                        MoveInput::default()
+                    } else if now_ms() < manual_move_until_ms {
                         manual_move.clone()
                     } else {
                         step_waypoint_steering(&mut active_waypoints, &mut physics, &mut look)
                     };
+                    if move_in.jump {
+                        let overhead = myriad_wire::BlockPos::new(
+                            physics.pos.x.floor() as i32,
+                            physics.pos.y.floor() as i32 + 2,
+                            physics.pos.z.floor() as i32,
+                        );
+                        if grid.is_solid(overhead) && matches!(grid.hardness_at(overhead), Some(1..=350)) {
+                            move_in.jump = false;
+                        }
+                    }
                     step_physics_tick(&mut physics, &move_in, &grid);
+
+                    if !active_waypoints.is_empty() && act_state.pending_dig.is_none() {
+                        let mut soft_block: Option<myriad_wire::BlockPos> = None;
+                        if active_waypoints.front().map(|w| (w.pos.y as f64) > physics.pos.y + 0.35).unwrap_or(false) {
+                            let overhead = myriad_wire::BlockPos::new(
+                                physics.pos.x.floor() as i32,
+                                physics.pos.y.floor() as i32 + 2,
+                                physics.pos.z.floor() as i32,
+                            );
+                            if grid.is_solid(overhead) && matches!(grid.hardness_at(overhead), Some(1..=350)) {
+                                soft_block = Some(overhead);
+                            }
+                        }
+                        if soft_block.is_none() && physics.collided_horiz {
+                            let y_rad = (physics.yaw as f64).to_radians();
+                            let nx = physics.pos.x - y_rad.sin() * 0.45;
+                            let nz = physics.pos.z + y_rad.cos() * 0.45;
+                            let fy = physics.pos.y.floor() as i32;
+                            let min_bx = (nx - 0.32).floor() as i32;
+                            let max_bx = (nx + 0.32).floor() as i32;
+                            let min_bz = (nz - 0.32).floor() as i32;
+                            let max_bz = (nz + 0.32).floor() as i32;
+                            'scan: for cy in [fy + 1, fy, fy + 2] {
+                                for bx in min_bx..=max_bx {
+                                    for bz in min_bz..=max_bz {
+                                        let cand = myriad_wire::BlockPos::new(bx, cy, bz);
+                                        if grid.is_solid(cand) && matches!(grid.hardness_at(cand), Some(1..=350)) {
+                                            soft_block = Some(cand);
+                                            break 'scan;
+                                        }
+                                    }
+                                }
+                            }
+                        } else if soft_block.is_none() {
+                            if let Some(wp) = active_waypoints.front() {
+                                let hdist = (wp.pos.x as f64 + 0.5 - physics.pos.x).hypot(wp.pos.z as f64 + 0.5 - physics.pos.z);
+                                if (wp.pos.y as f64) < physics.pos.y - 0.9 && hdist < 0.95 && physics.on_ground {
+                                    let below = myriad_wire::BlockPos::new(
+                                        physics.pos.x.floor() as i32,
+                                        physics.pos.y.floor() as i32 - 1,
+                                        physics.pos.z.floor() as i32,
+                                    );
+                                    if grid.is_solid(below) && matches!(grid.hardness_at(below), Some(1..=350)) {
+                                        soft_block = Some(below);
+                                    }
+                                }
+                            }
+                        }
+                        if let Some(bpos) = soft_block {
+                            let _ = actions::send_dig_status(
+                                &mut mc_wr, &self.schema, comp_thresh, &mut enc_cipher,
+                                0, bpos, myriad_wire::BlockFace::Up, (tick_count as i32).max(1),
+                            ).await;
+                            act_state.pending_dig = Some(actions::PendingDig {
+                                action_id: tick_count,
+                                pos: bpos,
+                                face: myriad_wire::BlockFace::Up,
+                                finish_at_tick: tick_count + 16,
+                            });
+                        }
+                    }
 
                     if let Some(click) = container_drv.pop_ready(now_ms()) {
                         container_drv.apply_local_click(click.op.slot, click.op.button, click.op.click_mode);
@@ -272,12 +361,21 @@ impl ProtocolBotClient {
                         }
                     }
 
-                    if tick_count % 2 == 0 {
+                    let moved_or_rotated = physics.pos.distance(last_sent_pos) > 1e-4
+                        || (physics.yaw - last_sent_yaw).abs() > 0.05
+                        || (physics.pitch - last_sent_pitch).abs() > 0.05
+                        || tick_count % 20 == 0;
+                    if moved_or_rotated {
                         let pbody = encode_client_pos_look(&self.schema, &physics);
                         let _ = write_framed_mc_packet_enc(
                             &mut mc_wr, self.schema.c2s_id("player_position_look"), &pbody, comp_thresh, &mut enc_cipher,
                         ).await;
+                        last_sent_pos = physics.pos;
+                        last_sent_yaw = physics.yaw;
+                        last_sent_pitch = physics.pitch;
+                    }
 
+                    if tick_count % 2 == 0 {
                         let tele = WireMessage::BotTelemetry {
                             bot_id: self.config.bot_id.clone(),
                             dimension: "minecraft:overworld".into(),
@@ -289,6 +387,26 @@ impl ProtocolBotClient {
                         let _ = write_async_frame(&mut br_wr, tele.opcode(), &tele.encode_payload()).await;
                     }
                 }
+                mc_evt_opt = mc_evt_rx.recv() => {
+                    let Some(mc_evt) = mc_evt_opt else {
+                        break;
+                    };
+                    process_inbound_event(
+                        mc_evt,
+                        &self.schema,
+                        &self.config.bot_id,
+                        &self.config.bot_name,
+                        comp_thresh,
+                        &mut enc_cipher,
+                        &mut mc_wr,
+                        &mut br_wr,
+                        &mut physics,
+                        &mut grid,
+                        &mut using_real_chunks,
+                        &mut container_drv,
+                        &mut act_state,
+                    ).await;
+                }
             }
         }
 
@@ -298,7 +416,7 @@ impl ProtocolBotClient {
     }
 }
 
-fn step_waypoint_steering(
+pub fn step_waypoint_steering(
     active_waypoints: &mut VecDeque<WaypointNode>,
     physics: &mut PhysicsBodyState,
     look: &mut SmoothLookController,
@@ -317,7 +435,8 @@ fn step_waypoint_steering(
         (dx * dx + dy * dy + dz * dz).sqrt() < 2.2
             || (active_waypoints.len() == 1 && horiz_dist < 1.5 && dy.abs() <= 2.5)
     } else {
-        horiz_dist < 0.55 && dy.abs() <= 1.25
+        (horiz_dist < 0.70 && dy.abs() <= 1.25)
+            || (active_waypoints.len() > 1 && horiz_dist < 0.70 && dy < -1.25 && physics.on_ground)
     };
     if reached {
         active_waypoints.pop_front();
@@ -342,19 +461,19 @@ fn step_waypoint_steering(
         if abs_err > 65.0 {
             move_in.forward = 0.0;
         } else if abs_err > 25.0 {
-            move_in.forward = (abs_err.to_radians().cos()).max(0.15);
+            move_in.forward = (abs_err.to_radians().cos()).max(0.2);
         } else {
             move_in.forward = 1.0;
-            move_in.sprint = horiz_dist > 2.2;
+            move_in.sprint = horiz_dist > 1.8;
         }
-        if target.y > physics.pos.y + 0.35 {
+        if target.y > physics.pos.y + 0.35 || (physics.on_ground && physics.collided_horiz) {
             move_in.jump = true;
         }
     }
     move_in
 }
 
-fn encode_client_pos_look(schema: &ProtocolSchema, physics: &PhysicsBodyState) -> Vec<u8> {
+pub(crate) fn encode_client_pos_look(schema: &ProtocolSchema, physics: &PhysicsBodyState) -> Vec<u8> {
     if !schema.has_configuration_state && schema.protocol_version == 5 {
         return encode_1710_pos_look(
             physics.pos.x, physics.pos.y, physics.pos.z, physics.yaw, physics.pitch, physics.on_ground,

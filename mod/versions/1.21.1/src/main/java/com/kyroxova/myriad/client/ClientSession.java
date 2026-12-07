@@ -120,8 +120,12 @@ public final class ClientSession {
         }
 
         if (botName == null) {
-            botName = System.getProperty("myriad.clientBotName",
-                    mc.getUser() != null ? mc.getUser().getName() : "ClientBot");
+            String mcUserName = (mc.getUser() != null && mc.getUser().getName() != null)
+                    ? mc.getUser().getName().trim()
+                    : "";
+            botName = !mcUserName.isEmpty()
+                    ? mcUserName
+                    : System.getProperty("myriad.clientBotName", "DevPlayer");
             botId = "client-" + botName.toLowerCase(Locale.ROOT);
         }
 

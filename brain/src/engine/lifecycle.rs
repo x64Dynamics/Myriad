@@ -71,6 +71,7 @@ impl BrainEngine {
         self.locks.release_all_for_bot(bot_name);
         self.bot_senders.remove(bot_name);
         if was_proto {
+            self.bots.remove(bot_name);
             self.notify_coordinators_agent(bot_name, false);
         }
         let _ = self.events_tx.send("bots".to_string());

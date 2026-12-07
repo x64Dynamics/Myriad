@@ -1,4 +1,4 @@
-use crate::codec::{write_mc_varint, AesCfb8Cipher};
+use crate::codec::{write_mc_string, write_mc_varint, AesCfb8Cipher};
 use crate::container::PacketContainerDriver;
 use crate::kinematics::SmoothLookController;
 use crate::mock_mc_server::write_framed_mc_packet_enc;
@@ -148,20 +148,31 @@ pub async fn handle_universal_command(
             }
         }
         "bot.craft" => {
+            let item_req = val.get("item").and_then(|v| v.as_str()).unwrap_or("minecraft:oak_planks");
             let cid = container_drv.open_container_id;
-            let _ = send_container_click_packet(
-                mc_wr,
-                schema,
-                comp_thresh,
-                enc_cipher,
-                cid,
-                state.state_id,
-                0,
-                0,
-                1,
-            )
-            .await;
-            ("action_result", json!({"ok": true, "containerId": cid}))
+            let mut crafted = false;
+            if cid == 0 {
+                crafted = try_craft_2x2_inventory(
+                    mc_wr, schema, comp_thresh, enc_cipher, container_drv, state.state_id, item_req,
+                ).await;
+            }
+            if !crafted && schema.has_configuration_state {
+                let recipe_id = if item_req.contains(':') {
+                    item_req.to_string()
+                } else {
+                    format!("minecraft:{}", item_req)
+                };
+                let mut pr = Vec::new();
+                pr.push(cid as u8);
+                write_mc_string(&mut pr, &recipe_id);
+                pr.push(1);
+                let _ = write_framed_mc_packet_enc(mc_wr, 0x22, &pr, comp_thresh, enc_cipher).await;
+                let _ = send_container_click_packet(
+                    mc_wr, schema, comp_thresh, enc_cipher, cid, state.state_id, 0, 0, 1,
+                ).await;
+                crafted = true;
+            }
+            ("action_result", json!({"ok": crafted, "containerId": cid, "item": item_req}))
         }
         "bot.elytra_start" => {
             if has_elytra_equipped(container_drv) && schema.has_configuration_state {
@@ -226,4 +237,60 @@ pub async fn handle_universal_command(
     };
     let _ = write_async_frame(br_wr, st.opcode(), &st.encode_payload()).await;
     Ok(should_disconnect)
+}
+
+async fn place_one_per_slot(
+    mc_wr: &mut OwnedWriteHalf,
+    schema: &ProtocolSchema,
+    comp_thresh: Option<usize>,
+    enc_cipher: &mut Option<AesCfb8Cipher>,
+    state_id: i32,
+    raw_src: i16,
+    grid_slots: &[i16],
+) {
+    let _ = send_container_click_packet(mc_wr, schema, comp_thresh, enc_cipher, 0, state_id, raw_src, 0, 0).await;
+    for &gs in grid_slots {
+        let _ = send_container_click_packet(mc_wr, schema, comp_thresh, enc_cipher, 0, state_id, gs, 1, 0).await;
+    }
+    let _ = send_container_click_packet(mc_wr, schema, comp_thresh, enc_cipher, 0, state_id, raw_src, 0, 0).await;
+}
+
+async fn try_craft_2x2_inventory(
+    mc_wr: &mut OwnedWriteHalf,
+    schema: &ProtocolSchema,
+    comp_thresh: Option<usize>,
+    enc_cipher: &mut Option<AesCfb8Cipher>,
+    container_drv: &PacketContainerDriver,
+    state_id: i32,
+    item_req: &str,
+) -> bool {
+    let low = item_req.to_ascii_lowercase();
+    let find_matching = |pat: &str, min_qty: u32| -> Option<i16> {
+        container_drv
+            .player_slots
+            .iter()
+            .find(|s| s.slot >= 0 && s.slot <= 35 && s.count >= min_qty && s.item_id.contains(pat))
+            .map(|s| mc_container0_slot_from_logical(s.slot))
+    };
+
+    if low.contains("planks") {
+        let Some(src) = find_matching("_log", 1) else { return false };
+        place_one_per_slot(mc_wr, schema, comp_thresh, enc_cipher, state_id, src, &[1]).await;
+    } else if low.contains("stick") {
+        let Some(src) = find_matching("planks", 2) else { return false };
+        place_one_per_slot(mc_wr, schema, comp_thresh, enc_cipher, state_id, src, &[1, 3]).await;
+    } else if low.contains("crafting_table") {
+        let Some(src) = find_matching("planks", 4) else { return false };
+        place_one_per_slot(mc_wr, schema, comp_thresh, enc_cipher, state_id, src, &[1, 2, 3, 4]).await;
+    } else if low.contains("torch") {
+        let Some(coal) = find_matching("coal", 1) else { return false };
+        let Some(stick) = find_matching("stick", 1) else { return false };
+        place_one_per_slot(mc_wr, schema, comp_thresh, enc_cipher, state_id, coal, &[1]).await;
+        place_one_per_slot(mc_wr, schema, comp_thresh, enc_cipher, state_id, stick, &[3]).await;
+    } else {
+        return false;
+    }
+
+    let _ = send_container_click_packet(mc_wr, schema, comp_thresh, enc_cipher, 0, state_id, 0, 0, 1).await;
+    true
 }

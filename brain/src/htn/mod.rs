@@ -36,6 +36,10 @@ pub enum HtnStageKind {
         target_qty: u32,
         gathered: u32,
         active_block: Option<BlockPos>,
+        #[serde(default)]
+        dig_ticks_left: u8,
+        #[serde(default)]
+        pickup_target: Option<BlockPos>,
     },
     HuntHostilesLoop { radius: u32 },
     ExploreStep { origin: BlockPos, radius: u32 },

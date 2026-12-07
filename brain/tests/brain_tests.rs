@@ -1699,3 +1699,40 @@ async fn neural_nets_human_preemption_stop_help_collab_and_all_18_htn_contracts_
     }
 }
 
+#[tokio::test]
+async fn wire_chat_dedup_echo_block_informal_nlu_and_human_preemption() {
+    let engine = BrainEngine::new_in_memory().unwrap();
+    engine.seed_demo_world();
+    let (tx_kyro, _rx_kyro) = mpsc::unbounded_channel();
+    let (tx_kingo, _rx_kingo) = mpsc::unbounded_channel();
+    engine.register_bot("proto-kyro".into(), "Kyro".into(), BodyKind::Protocol, "1.21.1".into(), "protocol".into(), "miner".into(), tx_kyro);
+    engine.register_bot("proto-kingo".into(), "Kingo".into(), BodyKind::Protocol, "1.21.1".into(), "protocol".into(), "scout".into(), tx_kingo);
+
+    // 1. Bot self-echo and bracketed agent chatter must never loop back into process_command
+    assert!(engine.should_ignore_inbound_wire_chat("Kingo", "Stopping here and standing by."));
+    assert!(engine.should_ignore_inbound_wire_chat("DevPlayer", "[Kingo] Completed multi-stage task"));
+    assert!(engine.should_ignore_inbound_wire_chat("ServerCoord", "[Myriad] Test banner"));
+
+    // 2. Simultaneous duplicate ChatInbound frames from multiple listeners are collapsed to 1
+    assert!(!engine.should_ignore_inbound_wire_chat("DevPlayer", "kyro come here"));
+    assert!(engine.should_ignore_inbound_wire_chat("DevPlayer", "kyro come here"));
+    assert!(engine.should_ignore_inbound_wire_chat("DevPlayer", "kyro come here"));
+
+    // 3. Stretched informal spelling normalizes cleanly
+    let r_hi = engine.process_command("DevPlayer", "hii", Some(Vec3d::new(8.0, 64.0, 8.0)), "minecraft:overworld").await;
+    assert!(matches!(r_hi.intent.intent, myriad_brain::nlu::IntentKind::ChatConversation { .. }), "Got {:?}", r_hi.intent);
+    assert!(!r_hi.replies.is_empty());
+
+    let r_inv = engine.process_command("DevPlayer", "i need help my inventory is fulll", Some(Vec3d::new(8.0, 64.0, 8.0)), "minecraft:overworld").await;
+    assert!(matches!(r_inv.intent.intent, myriad_brain::nlu::IntentKind::CollectPlayerLoot), "Got {:?}", r_inv.intent);
+
+    // 4. Busy follow task is cleanly preempted by subsequent explicit human order
+    let r_fol = engine.process_command("DevPlayer", "follow me", Some(Vec3d::new(8.0, 64.0, 8.0)), "minecraft:overworld").await;
+    let first_winner = r_fol.negotiation.unwrap().winner.unwrap();
+    let r_preempt = engine
+        .process_command("DevPlayer", &format!("{} chop 8 oak logs", first_winner), Some(Vec3d::new(8.0, 64.0, 8.0)), "minecraft:overworld")
+        .await;
+    assert_eq!(r_preempt.negotiation.as_ref().and_then(|n| n.winner.as_deref()), Some(first_winner.as_str()));
+    assert!(!r_preempt.replies.iter().any(|l| l.to_ascii_lowercase().contains("i am busy")));
+}
+

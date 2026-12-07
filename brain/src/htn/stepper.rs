@@ -50,18 +50,25 @@ pub fn step_htn_plan(
         HtnStageKind::FollowLoop { ref player } | HtnStageKind::GuardLoop { ref player } => {
             step_follow_or_guard(plan, bot, world, &caps, ctx, player, step_idx, first_tick, seq, &mut out);
         }
-        HtnStageKind::GatherBlockLoop { item_query, target_qty, gathered, active_block } => {
-            let (done, next_q, next_b) = step_gather_loop(
-                plan, bot, world, &caps, &item_query, target_qty, gathered, active_block, seq, &mut out,
+        HtnStageKind::GatherBlockLoop { item_query, target_qty, gathered, active_block, dig_ticks_left, pickup_target } => {
+            let g_out = step_gather_loop(
+                plan, bot, world, &caps, &item_query, target_qty, gathered, active_block, dig_ticks_left, pickup_target, seq, &mut out,
             );
-            if done {
+            if g_out.aborted_not_found {
+                plan.steps[step_idx].status = HtnStepStatus::Skipped;
+                plan.current_step = plan.steps.len();
+                plan.status = "completed".into();
+                return (out, true);
+            } else if g_out.done {
                 advance = true;
             } else {
                 plan.steps[step_idx].kind = HtnStageKind::GatherBlockLoop {
                     item_query,
                     target_qty,
-                    gathered: next_q,
-                    active_block: next_b,
+                    gathered: g_out.gathered,
+                    active_block: g_out.active_block,
+                    dig_ticks_left: g_out.dig_ticks_left,
+                    pickup_target: g_out.pickup_target,
                 };
             }
         }

@@ -211,11 +211,13 @@ pub async fn tick_pending_actions(
     comp_thresh: Option<usize>,
     enc_cipher: &mut Option<AesCfb8Cipher>,
     state: &mut BotActionState,
+    grid: &mut LocalBlockGrid,
     tick_count: u64,
 ) -> Result<()> {
     if let Some(dig) = state.pending_dig.clone() {
         if tick_count >= dig.finish_at_tick {
             state.pending_dig = None;
+            grid.remove_block(dig.pos);
             send_dig_status(
                 mc_wr, schema, comp_thresh, enc_cipher, 2, dig.pos, dig.face, (dig.action_id as i32).max(1),
             )
@@ -232,6 +234,64 @@ pub async fn tick_pending_actions(
         }
     }
     Ok(())
+}
+
+pub fn compute_survival_dig_ticks(
+    driver: &PacketContainerDriver,
+    tool_slot: Option<i16>,
+    traits: u32,
+    hardness_ms: Option<u32>,
+) -> u64 {
+    if (traits & block_traits::CROP) != 0 {
+        return 1;
+    }
+    let h_ms = hardness_ms.unwrap_or_else(|| {
+        if (traits & block_traits::LOG) != 0 {
+            2000
+        } else {
+            1500
+        }
+    });
+    if h_ms == 0 {
+        return 1;
+    }
+    let tool_id = tool_slot
+        .and_then(|sl| driver.player_slots.iter().find(|s| s.slot == sl))
+        .map(|s| s.item_id.as_str())
+        .unwrap_or("");
+    let is_axe = tool_id.contains("_axe");
+    let is_pick = tool_id.contains("pickaxe");
+    let is_shovel = tool_id.contains("shovel");
+    let want_axe = (traits & block_traits::LOG) != 0;
+    let want_pick = (traits & (block_traits::ORE_FORTUNE | block_traits::SOLID)) != 0 && !want_axe;
+    let matching_tool = (want_axe && is_axe) || (want_pick && is_pick) || (!want_axe && !want_pick && is_shovel);
+
+    let tier_mult = if !matching_tool {
+        1.0
+    } else if tool_id.contains("golden_") {
+        12.0
+    } else if tool_id.contains("netherite_") {
+        9.0
+    } else if tool_id.contains("diamond_") {
+        8.0
+    } else if tool_id.contains("iron_") {
+        6.0
+    } else if tool_id.contains("stone_") {
+        4.0
+    } else if tool_id.contains("wooden_") {
+        2.0
+    } else {
+        1.0
+    };
+
+    let requires_pickaxe = (traits & block_traits::ORE_FORTUNE) != 0
+        || ((traits & block_traits::SOLID) != 0
+            && (traits & block_traits::LOG) == 0
+            && (traits & block_traits::CONTAINER) == 0
+            && h_ms >= 1400);
+    let harvest_factor = if requires_pickaxe && !is_pick { 5.0 } else { 1.5 };
+    let secs = (h_ms as f64 / 1000.0) * harvest_factor / tier_mult;
+    ((secs * 20.0).ceil() as u64 + 4).clamp(1, 160)
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -279,8 +339,12 @@ pub async fn handle_motor_command(
         }
         MotorKind::DigBlock => {
             if let Some(bpos) = pos {
+                if state.pending_dig.as_ref().map(|d| d.pos == bpos).unwrap_or(false) {
+                    return Ok(());
+                }
                 let face_val = face.unwrap_or(BlockFace::Up);
                 let traits = grid.blocks.get(&bpos).copied().unwrap_or(block_traits::SOLID);
+                let hardness_ms = grid.hardness_at(bpos);
                 let (tyaw, tpitch) = SmoothLookController::look_angles_to(
                     Vec3d::new(physics.pos.x, physics.pos.y + 1.62, physics.pos.z),
                     Vec3d::new(bpos.x as f64 + 0.5, bpos.y as f64 + 0.5, bpos.z as f64 + 0.5),
@@ -289,18 +353,13 @@ pub async fn handle_motor_command(
                 physics.yaw = nyaw;
                 physics.pitch = npitch;
 
-                if let Some(tool_slot) = best_tool_slot(container_drv, traits) {
+                let chosen_tool = best_tool_slot(container_drv, traits);
+                if let Some(tool_slot) = chosen_tool {
                     equip_or_swap(mc_wr, schema, comp_thresh, enc_cipher, state, tool_slot).await;
                 }
                 send_dig_status(mc_wr, schema, comp_thresh, enc_cipher, 0, bpos, face_val, (action_id as i32).max(1)).await?;
                 let _ = send_swing_arm(mc_wr, schema, comp_thresh, enc_cipher).await;
-                let break_ticks = if (traits & block_traits::CROP) != 0 {
-                    1
-                } else if (traits & block_traits::ORE_FORTUNE) != 0 {
-                    18
-                } else {
-                    12
-                };
+                let break_ticks = compute_survival_dig_ticks(container_drv, chosen_tool, traits, hardness_ms);
                 state.pending_dig = Some(PendingDig {
                     action_id,
                     pos: bpos,

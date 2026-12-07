@@ -24,7 +24,7 @@ pub struct ConnectedSession {
 pub fn build_client_information_1211() -> Vec<u8> {
     let mut body = Vec::with_capacity(32);
     write_mc_string(&mut body, "en_us");
-    body.push(8); // view distance
+    body.push(4); // view distance
     write_mc_varint(&mut body, 0); // ChatVisibility.FULL
     body.push(1); // chatColors
     body.push(0x7F); // modelCustomisation (all parts visible)

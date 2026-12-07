@@ -5,7 +5,7 @@ use crate::memory::{PendingApprovalRecord, StockRuleRecord};
 use crate::modpack::strategy::StrategyEvaluator;
 use crate::neural::NeuralIntentClass;
 use crate::nlu::rules::{extract_coords, extract_item, extract_quantity};
-use crate::nlu::IntentKind;
+use crate::nlu::{IntentKind, ParsedIntent};
 use crate::safety::SafetyVerdict;
 use myriad_wire::{BodyKind, Vec3d};
 
@@ -18,6 +18,20 @@ impl BrainEngine {
         dimension: &str,
     ) -> CommandResponse {
         let now = Self::now_ms();
+        if self.is_non_human_agent_name(sender) {
+            return CommandResponse {
+                intent: ParsedIntent {
+                    intent: IntentKind::StatusReport,
+                    confidence: 0.0,
+                    target_bot: None,
+                    raw_text: text.to_string(),
+                    trace_tags: vec!["ignored_agent_sender".into()],
+                },
+                negotiation: None,
+                ranked_strategies: Vec::new(),
+                replies: Vec::new(),
+            };
+        }
         if let Some(pos) = sender_pos {
             self.player_positions.insert(
                 sender.to_string(),
@@ -62,7 +76,6 @@ impl BrainEngine {
 
         let ai_cfg = self.community_config.read().clone();
         let has_external_llm = ai_cfg.backend == "ollama" || ai_cfg.backend == "openai_compat";
-        let has_sidecar = self.llm_sidecar.read().is_some();
         let is_instant_control = is_explicit_help
             || matches!(
                 parsed.intent,
@@ -77,8 +90,7 @@ impl BrainEngine {
 
         let needs_ai_planner = !is_instant_control
             && (has_external_llm
-                || has_sidecar
-                || parsed.confidence < 0.45
+                || parsed.confidence < 0.85
                 || matches!(parsed.intent, IntentKind::ChatConversation { .. } | IntentKind::HelpOrUnknown { .. }));
 
         if needs_ai_planner {
@@ -214,12 +226,26 @@ impl BrainEngine {
                 self.handle_chat_conversation(sender, text, message, kind, parsed.target_bot.clone(), now, &mut replies);
             }
             IntentKind::ProceduralPlan { summary, steps, reply } => {
-                let contract = Contract {
+                let mut blocked_step: Option<(String, u32, String)> = None;
+                for st in steps {
+                    if st.action == "craft" {
+                        if let Some(ref item) = st.item {
+                            let qty = st.qty.unwrap_or(1);
+                            if let SafetyVerdict::RequiresPlayerApproval(reason) =
+                                self.safety.read().check_material_spend(item, qty, false)
+                            {
+                                blocked_step = Some((item.clone(), qty, reason));
+                                break;
+                            }
+                        }
+                    }
+                }
+                let mut contract = Contract {
                     id: format!("c-{}", self.next_seq()),
                     title: summary.clone(),
                     kind: ContractKind::ProceduralSteps { steps: steps.clone() },
                     required_domain: super::contracts::infer_domain_from_steps(steps),
-                    priority: 7,
+                    priority: 8,
                     dimension: dimension.to_string(),
                     target_pos: resolved_pos,
                     requester: sender.to_string(),
@@ -229,25 +255,60 @@ impl BrainEngine {
                     assigned_bot: None,
                     created_at_ms: now,
                 };
-                let outcome = self.dispatch_contract(contract);
-                if let Some(ref w) = outcome.winner {
-                    let clean_reply = if reply.starts_with('[') {
-                        reply.split_once(']').map(|(_, rest)| rest.trim()).unwrap_or(reply.as_str())
-                    } else {
-                        reply.as_str()
+                if let Some((item_id, qty, reason)) = blocked_step {
+                    contract.status = ContractStatus::BlockedSafety;
+                    let aid = format!("apr-{}", self.next_seq());
+                    let rec = PendingApprovalRecord {
+                        approval_id: aid.clone(),
+                        requester: sender.to_string(),
+                        action_summary: contract.title.clone(),
+                        item_id,
+                        qty,
+                        contract_json: serde_json::to_string(&contract).unwrap_or_default(),
+                        status: "pending".into(),
+                        created_at_ms: now,
                     };
-                    let final_line = format!("[{}] {}", w, clean_reply);
-                    self.social_states.entry(w.clone()).or_default().record_reply(&final_line, now);
-                    replies.push(final_line);
+                    let _ = self.memory.upsert_pending_approval(&rec);
+                    self.pending_approvals.insert(aid.clone(), rec);
+                    self.contracts.write().push(contract);
+                    self.notify_approval_bridges(&aid, &reason);
+                    replies.push(format!(
+                        "[Safety Gate] Approval #{} needed ({}) - click Approve on Dashboard or type 'approve {}'.",
+                        aid, reason, aid
+                    ));
+                    let _ = self.events_tx.send("approvals".to_string());
                 } else {
-                    replies.extend(outcome.chat_announcements.clone());
+                    let outcome = self.dispatch_contract(contract);
+                    if let Some(ref w) = outcome.winner {
+                        let clean_reply = if reply.starts_with('[') {
+                            reply.split_once(']').map(|(_, rest)| rest.trim()).unwrap_or(reply.as_str())
+                        } else {
+                            reply.as_str()
+                        };
+                        let final_line = format!("[{}] {}", w, clean_reply);
+                        self.social_states.entry(w.clone()).or_default().record_reply(&final_line, now);
+                        replies.push(final_line);
+                    } else {
+                        replies.extend(outcome.chat_announcements.clone());
+                    }
+                    negotiation = Some(outcome);
                 }
-                negotiation = Some(outcome);
             }
             IntentKind::HelpOrUnknown { raw } => {
                 self.handle_help_or_unknown(sender, raw, dimension, resolved_pos, parsed.target_bot.clone(), &mut replies, &mut negotiation, now);
             }
             _ => {
+                if self.autonomous_bot_names().is_empty() {
+                    if let Some((mc_addr, mc_version)) = self.active_mc_server.read().clone() {
+                        let join_name = parsed.target_bot.clone().unwrap_or_else(|| "Kyro".to_string());
+                        let brain_addr = self.wire_addr_advertised.read().clone();
+                        if self.spawner.spawn_protocol_bot(
+                            join_name.clone(), "miner".into(), mc_addr, mc_version, brain_addr, None,
+                        ).is_ok() {
+                            self.notify_coordinators_agent(&join_name, true);
+                        }
+                    }
+                }
                 if let Some(mut contract) = self.contract_from_intent(sender, &parsed, Some(resolved_pos), dimension) {
                     let safety_gate = if let IntentKind::CraftItem { item, qty } = &parsed.intent {
                         match self.safety.read().check_material_spend(item, *qty, false) {

@@ -156,6 +156,17 @@ public final class VersionAdapter implements Platforms.VersionBridge {
         String defaultCoordId = server.isDedicatedServer() ? "fabric-coord" : "fabric-local-coord";
         coordinatorBotId = System.getProperty("myriad.coordId", defaultCoordId);
         String coordName = server.isDedicatedServer() ? "ServerCoord" : "LocalCoord";
+        boolean autoOpenLan = Boolean.parseBoolean(System.getProperty("myriad.autoOpenLan", "true"));
+        if (!server.isDedicatedServer() && !server.isPublished() && autoOpenLan) {
+            try {
+                int lanPort = net.minecraft.util.HttpUtil.getAvailablePort();
+                if (server.publishServer(server.getDefaultGameType(), false, lanPort)) {
+                    LOGGER.info("Opened Myriad integrated world on LAN port {}", lanPort);
+                }
+            } catch (Throwable t) {
+                LOGGER.warn("Could not auto-open integrated LAN port ({})", t.getMessage());
+            }
+        }
         String host = System.getProperty("myriad.brainHost", "127.0.0.1");
         int port = Integer.getInteger("myriad.brainPort", 9400);
         try {
@@ -164,6 +175,15 @@ public final class VersionAdapter implements Platforms.VersionBridge {
                     coordinatorBotId, coordName, WireTypes.BodyKind.SERVER_PLUGIN, "1.21.1", "fabric", "coordinator",
                     Arrays.asList("recipes", "block_state_map", "players_stream", "chat_relay", "observations")));
             LOGGER.info("Myriad server coordinator ({}) connected to Brain at {}:{}", coordName, host, port);
+            if (server.getPort() > 0) {
+                Map<String, Object> readyMap = new LinkedHashMap<>();
+                readyMap.put("mc_version", "1.21.1");
+                readyMap.put("mc_addr", "127.0.0.1:" + server.getPort());
+                readyMap.put("dedicated", server.isDedicatedServer());
+                readyMap.put("auto_spawn", Boolean.parseBoolean(System.getProperty("myriad.autoSpawnSquad", "true")));
+                coordinatorSocket.send(new WireMessage.UniversalState(
+                        coordinatorBotId, 0L, "server_ready", MiniJson.stringify(readyMap)));
+            }
         } catch (IOException e) {
             LOGGER.warn("Myriad server coordinator could not reach Brain at {}:{} ({})", host, port, e.getMessage());
         }
@@ -302,6 +322,12 @@ public final class VersionAdapter implements Platforms.VersionBridge {
     }
 
     private static int executeJoin(MinecraftServer server, ServerPlayer requester, String name, String role) {
+        if (!server.isDedicatedServer() && !server.isPublished()) {
+            try {
+                int lanPort = net.minecraft.util.HttpUtil.getAvailablePort();
+                server.publishServer(server.getDefaultGameType(), false, lanPort);
+            } catch (Throwable ignored) {}
+        }
         if ((server.isDedicatedServer() || server.isPublished()) && coordinatorSocket != null && coordinatorSocket.isConnected()) {
             REGISTERED_NETWORK_AGENTS.add(name.toLowerCase());
             Map<String, Object> req = new LinkedHashMap<>();
