@@ -1,14 +1,14 @@
 use crate::cnp::ContractStatus;
 use crate::domains::combat::{decide_combat_action, CombatDecision};
 use crate::engine::BrainEngine;
-use myriad_nav::{plan_path, GoalBlock, NavCapabilities, NavPlanConfig};
+use crate::htn::compute_resilient_waypoints;
 use myriad_wire::WireMessage;
 use std::collections::HashMap;
 use std::sync::Arc;
 use std::time::Duration;
 
-/// Continuously steps active contracts, monitors bot movement progress & health reflexes,
-/// re-plans stale navigation paths, and triggers IdleAutopilot checks every 250ms (4 Hz).
+/// Continuously steps active HTN contracts, monitors bot movement progress & health reflexes,
+/// re-plans stale navigation paths, runs active community life loops, and triggers IdleAutopilot every 250ms (4 Hz).
 pub fn spawn_executor_loop(engine: Arc<BrainEngine>) -> tokio::task::JoinHandle<()> {
     tokio::spawn(async move {
         let mut last_positions: HashMap<String, (f64, f64, f64, u32)> = HashMap::new();
@@ -24,25 +24,30 @@ pub fn spawn_executor_loop(engine: Arc<BrainEngine>) -> tokio::task::JoinHandle<
             // 1. Check bot health / stuck states
             for bot_entry in engine.bots.iter() {
                 let bot = bot_entry.value();
-                if bot.paused || bot.body_kind == myriad_wire::BodyKind::HumanClient {
+                if bot.paused
+                    || bot.body_kind == myriad_wire::BodyKind::HumanClient
+                    || bot.body_kind == myriad_wire::BodyKind::ServerPlugin
+                {
                     continue;
                 }
 
-                // Low-health reflex -> notify dashboard & issue brief stop/retreat pause
+                // Low-health reflex -> notify dashboard & issue brief retreat alert
                 if bot.health > 0.0 && bot.health < 6.0 && bot.active_task.is_some() {
                     if matches!(
                         decide_combat_action(bot.pos, bot.health, false, false, &[]),
                         CombatDecision::UseTotemOrEat | CombatDecision::RetreatToSafety
                     ) {
                         if let Some(tx) = engine.bot_senders.get(&bot.bot_name) {
-                            let _ = tx.send(WireMessage::SendChatOut {
-                                message: format!("[{}] Low HP ({:.1}) — initiating safety retreat!", bot.bot_name, bot.health),
+                            let _ = tx.send(WireMessage::UniversalCommand {
+                                action_id: BrainEngine::now_ms(),
+                                action_kind: "bot.eat".into(),
+                                payload_json: "{}".into(),
                             });
                         }
                     }
                 }
 
-                // Detect stuck navigating bot -> re-plan path after ~4s without progress
+                // Detect stuck navigating bot -> re-plan resilient path after ~3s without progress
                 if !bot.active_waypoints.is_empty() {
                     let prev = last_positions
                         .get(&bot.bot_name)
@@ -53,30 +58,28 @@ pub fn spawn_executor_loop(engine: Arc<BrainEngine>) -> tokio::task::JoinHandle<
                         + (bot.pos.z - prev.2).powi(2))
                     .sqrt();
                     let stuck_ticks = if moved < 0.08 { prev.3 + 1 } else { 0 };
-                    last_positions.insert(bot.bot_name.clone(), (bot.pos.x, bot.pos.y, bot.pos.z, stuck_ticks));
+                    last_positions.insert(
+                        bot.bot_name.clone(),
+                        (bot.pos.x, bot.pos.y, bot.pos.z, stuck_ticks),
+                    );
 
-                    if stuck_ticks == 16 {
+                    if stuck_ticks == 12 {
                         if let Some(goal_wp) = bot.active_waypoints.last() {
-                            let goal = GoalBlock::new(bot.dimension.clone(), goal_wp.pos);
-                            let caps = NavCapabilities {
-                                bot_id: bot.bot_id.clone(),
-                                now_ms: BrainEngine::now_ms(),
-                                ..Default::default()
-                            };
-                            let replan = plan_path(
+                            let replan = compute_resilient_waypoints(
                                 &engine.world,
                                 &bot.dimension,
-                                bot.pos.to_block_pos(),
-                                &goal,
-                                &caps,
-                                &NavPlanConfig::default(),
+                                &bot.bot_id,
+                                bot.pos,
+                                goal_wp.pos,
+                                2,
+                                BrainEngine::now_ms(),
                             );
-                            if !replan.waypoints.is_empty() {
+                            if !replan.is_empty() {
                                 if let Some(tx) = engine.bot_senders.get(&bot.bot_name) {
                                     let _ = tx.send(WireMessage::SetWaypointPath {
                                         path_id: BrainEngine::now_ms(),
                                         dimension: bot.dimension.clone(),
-                                        nodes: replan.waypoints,
+                                        nodes: replan,
                                     });
                                 }
                             }
@@ -85,7 +88,7 @@ pub fn spawn_executor_loop(engine: Arc<BrainEngine>) -> tokio::task::JoinHandle<
                 }
             }
 
-            // 2. Promote any completed active waypoints or dispatch queued contracts every 2 seconds
+            // 2. Promote any queued contracts every 2 seconds
             if ticks % 8 == 0 {
                 let queued_contracts = {
                     let guard = engine.contracts.read();
@@ -119,8 +122,13 @@ pub fn spawn_executor_loop(engine: Arc<BrainEngine>) -> tokio::task::JoinHandle<
                 }
             }
 
-            // 3. Evaluate IdleAutopilot stock/kit checks every ~20 seconds
-            if ticks % 80 == 0 {
+            // 3. Step natural community life (idle patrols, eating, subtle ambient chatter) every ~12 seconds
+            if ticks % 48 == 0 {
+                engine.step_community_life();
+            }
+
+            // 4. Evaluate IdleAutopilot stock/kit checks every ~24 seconds
+            if ticks % 96 == 0 {
                 let _ = engine.evaluate_and_dispatch_autopilot();
             }
         }

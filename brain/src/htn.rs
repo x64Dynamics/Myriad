@@ -1,11 +1,15 @@
+use crate::bridges::llm_client::ProceduralStepDto;
 use crate::cnp::{Contract, ContractKind};
+use crate::community::format_completion_reply;
 use crate::domains::inventory_qol::{plan_chest_sort, select_best_tool, SortMode};
 use crate::engine::ConnectedBotState;
-use myriad_nav::{plan_path, GoalBlock, GoalNear, NavCapabilities, NavPlanConfig, VoxelWorldCache};
+use myriad_nav::{plan_path, GoalNear, NavCapabilities, NavPlanConfig, VoxelWorldCache};
 use myriad_wire::{
-    block_traits, BlockFace, BlockPos, ContainerClickOp, KinematicsPolicy, MotorKind, WireMessage,
+    block_traits, BlockFace, BlockPos, ContainerClickOp, KinematicsPolicy, MotorKind,
+    MovementKindWire, Vec3d, WaypointNode, WireMessage,
 };
 use serde::{Deserialize, Serialize};
+use std::collections::HashMap;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub enum HtnStepStatus {
@@ -18,6 +22,14 @@ pub enum HtnStepStatus {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub enum HtnStageKind {
     NavigateNear { target: BlockPos, radius: u32 },
+    FollowLoop { player: String },
+    GuardLoop { player: String },
+    GatherBlockLoop { item_query: String, target_qty: u32, gathered: u32, active_block: Option<BlockPos> },
+    HuntHostilesLoop { radius: u32 },
+    ExploreStep { origin: BlockPos, radius: u32 },
+    DropToPlayer { player: String, item: Option<String>, qty: u32 },
+    CraftItemReal { item_id: String, qty: u32 },
+    LookAtPlayer { player: String, greet: bool },
     EquipTool { category: String },
     DigTarget { pos: BlockPos },
     PlaceBlock { pos: BlockPos, block_id: String },
@@ -49,6 +61,10 @@ pub struct HtnPlan {
     pub updated_at_ms: u64,
 }
 
+pub struct HtnStepContext<'a> {
+    pub player_positions: &'a HashMap<String, (String, Vec3d)>,
+}
+
 impl HtnPlan {
     pub fn compile_from_contract(
         contract: &Contract,
@@ -57,28 +73,98 @@ impl HtnPlan {
         now_ms: u64,
     ) -> Self {
         let target = contract.target_pos.to_block_pos();
-        let chest = base_chest.unwrap_or_else(|| BlockPos::new(target.x, target.y, target.z));
+        let chest = base_chest.unwrap_or(target);
         let mut steps = Vec::new();
+        let mut omit_completion_banner = false;
 
         match &contract.kind {
-            ContractKind::MineResource { item_id, qty } => {
-                steps.push(step("Equip Pickaxe", HtnStageKind::EquipTool { category: "pickaxe".into() }));
+            ContractKind::MoveTo { pos, label } => {
+                let bp = pos.to_block_pos();
                 steps.push(step(
-                    format!("Navigate to {} Vein", item_id),
+                    format!("Walk to {}", label),
+                    HtnStageKind::NavigateNear { target: bp, radius: 1 },
+                ));
+                if !contract.requester.is_empty() && label == &contract.requester {
+                    steps.push(step(
+                        format!("Face & Greet {}", contract.requester),
+                        HtnStageKind::LookAtPlayer {
+                            player: contract.requester.clone(),
+                            greet: true,
+                        },
+                    ));
+                }
+            }
+            ContractKind::FollowPlayer { player } => {
+                steps.push(step(
+                    format!("Follow {}", player),
+                    HtnStageKind::FollowLoop {
+                        player: player.clone(),
+                    },
+                ));
+                omit_completion_banner = true;
+            }
+            ContractKind::GuardPlayer { player } => {
+                steps.push(step(
+                    format!("Guard {}", player),
+                    HtnStageKind::GuardLoop {
+                        player: player.clone(),
+                    },
+                ));
+                omit_completion_banner = true;
+            }
+            ContractKind::ExploreArea { origin, radius } => {
+                steps.push(step(
+                    format!("Scout {}m Frontier", radius),
+                    HtnStageKind::ExploreStep {
+                        origin: *origin,
+                        radius: *radius,
+                    },
+                ));
+            }
+            ContractKind::HuntHostiles { radius } => {
+                steps.push(step(
+                    format!("Clear Hostiles ({}m)", radius),
+                    HtnStageKind::HuntHostilesLoop { radius: *radius },
+                ));
+            }
+            ContractKind::DropItems { player, item, qty } => {
+                steps.push(step(
+                    format!("Walk to {}", player),
                     HtnStageKind::NavigateNear { target, radius: 2 },
                 ));
                 steps.push(step(
-                    format!("Mine {}x {}", qty, item_id),
-                    HtnStageKind::DigTarget { pos: target },
+                    format!("Hand Over Items to {}", player),
+                    HtnStageKind::DropToPlayer {
+                        player: player.clone(),
+                        item: item.clone(),
+                        qty: qty.unwrap_or(32),
+                    },
+                ));
+            }
+            ContractKind::MineResource { item_id, qty } => {
+                let tool_cat = if item_id.contains("log") || item_id.contains("wood") {
+                    "axe"
+                } else {
+                    "pickaxe"
+                };
+                steps.push(step(
+                    format!("Equip {}", tool_cat),
+                    HtnStageKind::EquipTool {
+                        category: tool_cat.into(),
+                    },
                 ));
                 steps.push(step(
-                    "Return to Base Chest",
-                    HtnStageKind::NavigateNear { target: chest, radius: 2 },
+                    format!("Gather {}x {}", qty, item_id.split(':').next_back().unwrap_or(item_id)),
+                    HtnStageKind::GatherBlockLoop {
+                        item_query: item_id.clone(),
+                        target_qty: (*qty).clamp(1, 64),
+                        gathered: 0,
+                        active_block: None,
+                    },
                 ));
-                steps.push(step(
-                    "Deposit & Sort Ore",
-                    HtnStageKind::SortOrDepositContainer { mode: "by_category".into() },
-                ));
+            }
+            ContractKind::ProceduralSteps { steps: proc_steps } => {
+                append_procedural_steps(&mut steps, proc_steps, &contract.requester, target);
             }
             ContractKind::CollectPlayerLoot { player }
             | ContractKind::PeerLootHandoff { miner_bot: player } => {
@@ -88,7 +174,9 @@ impl HtnPlan {
                 ));
                 steps.push(step(
                     "Check Overflow & Collect Drops",
-                    HtnStageKind::SortOrDepositContainer { mode: "overflow_check".into() },
+                    HtnStageKind::SortOrDepositContainer {
+                        mode: "overflow_check".into(),
+                    },
                 ));
                 steps.push(step(
                     "Return Haul to Base Chest",
@@ -123,42 +211,39 @@ impl HtnPlan {
                     format!("Deliver to {}", player),
                     HtnStageKind::NavigateNear { target, radius: 2 },
                 ));
+                steps.push(step(
+                    format!("Drop {}x {} to {}", qty, item_query, player),
+                    HtnStageKind::DropToPlayer {
+                        player: player.clone(),
+                        item: Some(item_query.clone()),
+                        qty: *qty,
+                    },
+                ));
             }
             ContractKind::BuildSchematic { name, origin } => {
-                steps.push(step("Equip Building Material", HtnStageKind::EquipTool { category: "block".into() }));
+                steps.push(step(
+                    "Equip Building Material",
+                    HtnStageKind::EquipTool { category: "block".into() },
+                ));
                 steps.push(step(
                     format!("Navigate to Build Site ({})", name),
                     HtnStageKind::NavigateNear { target: *origin, radius: 3 },
                 ));
                 steps.push(step(
                     format!("Place Blocks ({})", name),
-                    HtnStageKind::PlaceBlock { pos: *origin, block_id: "minecraft:stone".into() },
+                    HtnStageKind::PlaceBlock {
+                        pos: *origin,
+                        block_id: "minecraft:stone".into(),
+                    },
                 ));
             }
             ContractKind::CraftAndStock { item_id, qty } => {
                 steps.push(step(
-                    "Navigate to Crafting/Machine Hub",
-                    HtnStageKind::NavigateNear { target: chest, radius: 2 },
-                ));
-                steps.push(step(
-                    format!("Verify Recipe & Craft {}x {}", qty, item_id),
-                    HtnStageKind::CraftCheck { item_id: item_id.clone(), qty: *qty },
-                ));
-                steps.push(step(
-                    "Stock Completed Output",
-                    HtnStageKind::SortOrDepositContainer { mode: "by_category".into() },
-                ));
-            }
-            ContractKind::FollowPlayer { player } => {
-                steps.push(step(
-                    format!("Move to {}", player),
-                    HtnStageKind::NavigateNear { target, radius: 2 },
-                ));
-            }
-            ContractKind::GuardPlayer { player } => {
-                steps.push(step(
-                    format!("Move to Guard {}", player),
-                    HtnStageKind::NavigateNear { target, radius: 3 },
+                    format!("Craft {}x {}", qty, item_id),
+                    HtnStageKind::CraftItemReal {
+                        item_id: item_id.clone(),
+                        qty: *qty,
+                    },
                 ));
             }
             _ => {
@@ -167,18 +252,23 @@ impl HtnPlan {
                     HtnStageKind::NavigateNear { target, radius: 2 },
                 ));
                 steps.push(step(
-                    "Execute Objective",
-                    HtnStageKind::InteractContainer { pos: target },
+                    "Face Requester",
+                    HtnStageKind::LookAtPlayer {
+                        player: contract.requester.clone(),
+                        greet: true,
+                    },
                 ));
             }
         }
 
-        steps.push(step(
-            "Announce Completion",
-            HtnStageKind::AnnounceCompletion {
-                summary: format!("[{}] Completed multi-stage task: {}", bot.bot_name, contract.title),
-            },
-        ));
+        if !omit_completion_banner {
+            steps.push(step(
+                "Announce Completion",
+                HtnStageKind::AnnounceCompletion {
+                    summary: format_completion_reply(&bot.bot_name, &contract.title, now_ms),
+                },
+            ));
+        }
 
         Self {
             plan_id: format!("htn-{}", contract.id),
@@ -196,6 +286,164 @@ impl HtnPlan {
     }
 }
 
+fn append_procedural_steps(
+    out: &mut Vec<HtnStep>,
+    proc_steps: &[ProceduralStepDto],
+    requester: &str,
+    default_target: BlockPos,
+) {
+    for (idx, ps) in proc_steps.iter().enumerate() {
+        let next_is_drop = proc_steps
+            .get(idx + 1)
+            .map(|n| n.action == "drop_to_player")
+            .unwrap_or(false);
+        match ps.action.as_str() {
+            "move_to" => {
+                let bp = if let (Some(x), Some(y), Some(z)) = (ps.x, ps.y, ps.z) {
+                    BlockPos::new(x.round() as i32, y.round() as i32, z.round() as i32)
+                } else {
+                    default_target
+                };
+                out.push(step(
+                    format!("Walk to ({},{},{})", bp.x, bp.y, bp.z),
+                    HtnStageKind::NavigateNear { target: bp, radius: 1 },
+                ));
+            }
+            "move_to_player" => {
+                let p = ps.target.as_deref().unwrap_or(requester).to_string();
+                out.push(step(
+                    format!("Walk to {}", p),
+                    HtnStageKind::NavigateNear {
+                        target: default_target,
+                        radius: 2,
+                    },
+                ));
+                if !next_is_drop {
+                    out.push(step(
+                        format!("Greet {}", p),
+                        HtnStageKind::LookAtPlayer { player: p, greet: true },
+                    ));
+                }
+            }
+            "follow" => {
+                let p = ps.target.as_deref().unwrap_or(requester).to_string();
+                out.push(step(
+                    format!("Follow {}", p),
+                    HtnStageKind::FollowLoop { player: p },
+                ));
+            }
+            "guard" => {
+                let p = ps.target.as_deref().unwrap_or(requester).to_string();
+                out.push(step(
+                    format!("Guard {}", p),
+                    HtnStageKind::GuardLoop { player: p },
+                ));
+            }
+            "gather_block" => {
+                let item_q = ps.item.clone().unwrap_or_else(|| "minecraft:oak_log".into());
+                let qty = ps.qty.unwrap_or(4).clamp(1, 64);
+                out.push(step(
+                    format!("Gather {}x {}", qty, item_q),
+                    HtnStageKind::GatherBlockLoop {
+                        item_query: item_q,
+                        target_qty: qty,
+                        gathered: 0,
+                        active_block: None,
+                    },
+                ));
+            }
+            "craft" => {
+                let item_id = ps.item.clone().unwrap_or_else(|| "minecraft:oak_planks".into());
+                let qty = ps.qty.unwrap_or(4).clamp(1, 64);
+                out.push(step(
+                    format!("Craft {}x {}", qty, item_id),
+                    HtnStageKind::CraftItemReal { item_id, qty },
+                ));
+            }
+            "place_block" => {
+                let bp = if let (Some(x), Some(y), Some(z)) = (ps.x, ps.y, ps.z) {
+                    BlockPos::new(x.round() as i32, y.round() as i32, z.round() as i32)
+                } else {
+                    default_target
+                };
+                out.push(step(
+                    format!("Place {}", ps.item.as_deref().unwrap_or("minecraft:cobblestone")),
+                    HtnStageKind::PlaceBlock {
+                        pos: bp,
+                        block_id: ps.item.clone().unwrap_or_else(|| "minecraft:cobblestone".into()),
+                    },
+                ));
+            }
+            "sort_storage" => {
+                out.push(step(
+                    "Sort Storage (by_category)",
+                    HtnStageKind::SortOrDepositContainer {
+                        mode: "by_category".into(),
+                    },
+                ));
+            }
+            "drop_to_player" => {
+                let p = ps.target.as_deref().unwrap_or(requester).to_string();
+                out.push(step(
+                    format!("Drop Items to {}", p),
+                    HtnStageKind::DropToPlayer {
+                        player: p,
+                        item: ps.item.clone(),
+                        qty: ps.qty.unwrap_or(32),
+                    },
+                ));
+            }
+            "attack_hostiles" => {
+                out.push(step(
+                    "Attack Nearby Hostiles",
+                    HtnStageKind::HuntHostilesLoop {
+                        radius: ps.radius.unwrap_or(14),
+                    },
+                ));
+            }
+            "explore" => {
+                out.push(step(
+                    "Explore Area",
+                    HtnStageKind::ExploreStep {
+                        origin: default_target,
+                        radius: ps.radius.unwrap_or(18),
+                    },
+                ));
+            }
+            "look_at" => {
+                let p = ps.target.as_deref().unwrap_or(requester).to_string();
+                out.push(step(
+                    format!("Look at {}", p),
+                    HtnStageKind::LookAtPlayer {
+                        player: p,
+                        greet: false,
+                    },
+                ));
+            }
+            "chat" => {
+                if let Some(ref msg) = ps.target {
+                    out.push(step(
+                        "Say Message",
+                        HtnStageKind::AnnounceCompletion {
+                            summary: msg.clone(),
+                        },
+                    ));
+                }
+            }
+            _ => {}
+        }
+    }
+    if out.is_empty() {
+        out.push(step(
+            "Look at Requester",
+            HtnStageKind::LookAtPlayer {
+                player: requester.to_string(),
+                greet: true,
+            },
+        ));
+    }
+}
+
 fn step(label: impl Into<String>, kind: HtnStageKind) -> HtnStep {
     HtnStep {
         label: label.into(),
@@ -204,13 +452,98 @@ fn step(label: impl Into<String>, kind: HtnStageKind) -> HtnStep {
     }
 }
 
-/// Steps one active HTN plan at 4 Hz, emitting real WireMessages for navigation, tool equip,
-/// block dig/place, container interaction/sorting, full-inventory deposit detours, and completion.
+/// Computes an A* path if terrain is loaded, OR synthesizes an obstacle-aware interpolated direct
+/// waypoint trail so bots begin moving immediately instead of stalling on empty chunk caches.
+pub fn compute_resilient_waypoints(
+    world: &VoxelWorldCache,
+    dim: &str,
+    bot_id: &str,
+    from: Vec3d,
+    target: BlockPos,
+    radius: i32,
+    now_ms: u64,
+) -> Vec<WaypointNode> {
+    let start_raw = from.to_block_pos();
+    let start_y = find_surface_y_near(world, dim, start_raw.x, start_raw.y, start_raw.z).unwrap_or(start_raw.y);
+    let start_block = BlockPos::new(start_raw.x, start_y, start_raw.z);
+    let target_y = find_surface_y_near(world, dim, target.x, target.y, target.z).unwrap_or(target.y);
+    let snapped_target = BlockPos::new(target.x, target_y, target.z);
+    let goal = GoalNear::new(dim.to_string(), snapped_target, radius);
+    let caps = NavCapabilities {
+        bot_id: bot_id.to_string(),
+        now_ms,
+        allow_break: false,
+        allow_place: false,
+        ..Default::default()
+    };
+    let astar_res = plan_path(world, dim, start_block, &goal, &caps, &NavPlanConfig::default());
+    if astar_res.waypoints.len() > 1 {
+        return astar_res.waypoints;
+    }
+
+    // Fallback when chunks between start & target aren't fully loaded yet:
+    // create 3-block intermediate steps toward target so WaypointFollower drives smoothly & streams new chunks
+    let dx = (snapped_target.x as f64 + 0.5) - from.x;
+    let dz = (snapped_target.z as f64 + 0.5) - from.z;
+    let horiz = (dx * dx + dz * dz).sqrt();
+    let segs = ((horiz / 3.0).ceil() as usize).clamp(1, 24);
+    let mut nodes = Vec::with_capacity(segs + 1);
+    for i in 1..=segs {
+        let t = (i as f64) / (segs as f64);
+        let wx = (from.x + dx * t).floor() as i32;
+        let wz = (from.z + dz * t).floor() as i32;
+        let est_y = (from.y + ((snapped_target.y as f64) - from.y) * t).round() as i32;
+        // Snap onto real ground surface if present in cache
+        let wy = find_surface_y_near(world, dim, wx, est_y, wz).unwrap_or(est_y);
+        nodes.push(WaypointNode {
+            pos: BlockPos::new(wx, wy, wz),
+            movement_kind: MovementKindWire::Traverse,
+            look_yaw: 0.0,
+            look_pitch: 0.0,
+            target_face: None,
+        });
+    }
+    nodes
+}
+
+fn find_surface_y_near(world: &VoxelWorldCache, dim: &str, x: i32, ref_y: i32, z: i32) -> Option<i32> {
+    for y in (ref_y - 6)..=(ref_y + 8) {
+        let ground = world.get_block(dim, BlockPos::new(x, y - 1, z))?;
+        let feet = world.get_block(dim, BlockPos::new(x, y, z))?;
+        let head = world.get_block(dim, BlockPos::new(x, y + 1, z))?;
+        if ground.is_solid() && feet.is_passable() && head.is_passable() {
+            return Some(y);
+        }
+    }
+    None
+}
+
+pub fn resolve_live_player_pos(
+    ctx: &HtnStepContext<'_>,
+    dim: &str,
+    preferred_player: &str,
+) -> Option<Vec3d> {
+    if let Some((pdim, ppos)) = ctx.player_positions.get(preferred_player) {
+        if pdim == dim {
+            return Some(*ppos);
+        }
+    }
+    for (pdim, ppos) in ctx.player_positions.values() {
+        if pdim == dim {
+            return Some(*ppos);
+        }
+    }
+    None
+}
+
+/// Steps one active HTN plan at 4 Hz, emitting real WireMessages for navigation, follow/guard,
+/// real world block gathering, crafting, item drops, mob clearing, and natural completion.
 pub fn step_htn_plan(
     plan: &mut HtnPlan,
     bot: &ConnectedBotState,
     world: &VoxelWorldCache,
     base_chest: Option<BlockPos>,
+    ctx: &HtnStepContext<'_>,
     seq: &mut impl FnMut() -> u64,
     now_ms: u64,
 ) -> (Vec<WireMessage>, bool) {
@@ -229,7 +562,11 @@ pub fn step_htn_plan(
     if occupied_main >= 34 && !plan.detour_injected {
         let is_currently_nav = matches!(
             plan.steps.get(plan.current_step).map(|s| &s.kind),
-            Some(HtnStageKind::NavigateNear { .. } | HtnStageKind::DigTarget { .. })
+            Some(
+                HtnStageKind::NavigateNear { .. }
+                    | HtnStageKind::DigTarget { .. }
+                    | HtnStageKind::GatherBlockLoop { .. }
+            )
         );
         if is_currently_nav {
             plan.detour_injected = true;
@@ -255,7 +592,7 @@ pub fn step_htn_plan(
             plan.step_ticks = 0;
             out.push(WireMessage::SendChatOut {
                 message: format!(
-                    "[{}] Inventory full ({}/36) — detouring to base chest at ({},{},{})",
+                    "[{}] Pack is getting full ({}/36) — dropping spare gear off at ({},{},{})",
                     bot.bot_name, occupied_main, chest.x, chest.y, chest.z
                 ),
             });
@@ -274,67 +611,312 @@ pub fn step_htn_plan(
 
     match stage_kind {
         HtnStageKind::NavigateNear { target, radius } => {
-            let dx = bot.pos.x - (target.x as f64 + 0.5);
-            let dy = bot.pos.y - target.y as f64;
-            let dz = bot.pos.z - (target.z as f64 + 0.5);
+            let eff_y = find_surface_y_near(world, &bot.dimension, target.x, target.y, target.z)
+                .unwrap_or(target.y);
+            let eff_target = BlockPos::new(target.x, eff_y, target.z);
+            let dx = bot.pos.x - (eff_target.x as f64 + 0.5);
+            let dy = bot.pos.y - eff_target.y as f64;
+            let dz = bot.pos.z - (eff_target.z as f64 + 0.5);
+            let horiz = (dx * dx + dz * dz).sqrt();
             let dist = (dx * dx + dy * dy + dz * dz).sqrt();
-            if first_tick {
-                let goal = GoalNear::new(plan.dimension.clone(), target, radius as i32);
-                let caps = NavCapabilities {
-                    bot_id: bot.bot_id.clone(),
-                    now_ms,
-                    ..Default::default()
-                };
-                let path = plan_path(
+
+            // Dynamic timeout proportional to starting distance (12s min up to 100s)
+            let max_ticks = (dist * 10.0).clamp(48.0, 400.0) as u32;
+
+            if first_tick || (plan.step_ticks % 10 == 0 && horiz > radius as f64 + 0.8) {
+                let waypoints = compute_resilient_waypoints(
                     world,
                     &bot.dimension,
-                    bot.pos.to_block_pos(),
-                    &goal,
-                    &caps,
-                    &NavPlanConfig::default(),
+                    &bot.bot_id,
+                    bot.pos,
+                    eff_target,
+                    radius as i32,
+                    now_ms,
                 );
-                if !path.waypoints.is_empty() {
+                if !waypoints.is_empty() {
                     out.push(WireMessage::SetWaypointPath {
                         path_id: seq(),
                         dimension: plan.dimension.clone(),
-                        nodes: path.waypoints,
+                        nodes: waypoints,
                     });
-                } else if dist > radius as f64 + 1.0 {
-                    // Fallback direct single-node path
-                    let goal2 = GoalBlock::new(plan.dimension.clone(), target);
-                    let path2 = plan_path(
-                        world,
-                        &bot.dimension,
-                        bot.pos.to_block_pos(),
-                        &goal2,
-                        &caps,
-                        &NavPlanConfig::default(),
-                    );
-                    if !path2.waypoints.is_empty() {
-                        out.push(WireMessage::SetWaypointPath {
-                            path_id: seq(),
-                            dimension: plan.dimension.clone(),
-                            nodes: path2.waypoints,
-                        });
-                    } else {
-                        out.push(WireMessage::SetWaypointPath {
-                            path_id: seq(),
-                            dimension: plan.dimension.clone(),
-                            nodes: vec![myriad_wire::WaypointNode {
-                                pos: target,
-                                movement_kind: myriad_wire::MovementKindWire::Traverse,
-                                look_yaw: bot.yaw,
-                                look_pitch: bot.pitch,
-                                target_face: None,
-                            }],
-                        });
-                    }
                 }
             }
-            if dist <= (radius as f64 + 1.2) || plan.step_ticks >= 24 {
+            if (horiz <= (radius as f64 + 1.1) && dy.abs() <= 3.0) || plan.step_ticks >= max_ticks {
+                out.push(WireMessage::SetWaypointPath {
+                    path_id: seq(),
+                    dimension: plan.dimension.clone(),
+                    nodes: vec![],
+                });
                 advance = true;
             }
         }
+
+        HtnStageKind::FollowLoop { ref player } | HtnStageKind::GuardLoop { ref player } => {
+            let is_guard = matches!(plan.steps[step_idx].kind, HtnStageKind::GuardLoop { .. });
+            if let Some(ppos) = resolve_live_player_pos(ctx, &bot.dimension, player) {
+                let dist = bot.pos.distance(ppos);
+                if dist > 3.2 && (first_tick || plan.step_ticks % 4 == 0) {
+                    let waypoints = compute_resilient_waypoints(
+                        world,
+                        &bot.dimension,
+                        &bot.bot_id,
+                        bot.pos,
+                        ppos.to_block_pos(),
+                        2,
+                        now_ms,
+                    );
+                    if !waypoints.is_empty() {
+                        out.push(WireMessage::SetWaypointPath {
+                            path_id: seq(),
+                            dimension: plan.dimension.clone(),
+                            nodes: waypoints,
+                        });
+                    }
+                } else if dist <= 3.2 && plan.step_ticks % 6 == 0 {
+                    out.push(WireMessage::SetWaypointPath {
+                        path_id: seq(),
+                        dimension: plan.dimension.clone(),
+                        nodes: vec![],
+                    });
+                    out.push(WireMessage::UniversalCommand {
+                        action_id: seq(),
+                        action_kind: "bot.look_at".into(),
+                        payload_json: serde_json::json!({ "player": player }).to_string(),
+                    });
+                }
+            }
+            if is_guard && plan.step_ticks % 4 == 0 {
+                out.push(WireMessage::UniversalCommand {
+                    action_id: seq(),
+                    action_kind: "bot.attack_nearest_hostile".into(),
+                    payload_json: serde_json::json!({ "radius": 10.0 }).to_string(),
+                });
+            }
+            // Stays in active Follow/Guard until user says "stop" or overrides task!
+        }
+
+        HtnStageKind::GatherBlockLoop {
+            item_query,
+            target_qty,
+            mut gathered,
+            mut active_block,
+        } => {
+            if active_block.is_none() {
+                let found = world
+                    .find_nearest_block_matching(&bot.dimension, bot.pos.to_block_pos(), &item_query, 24, 10)
+                    .or_else(|| {
+                        if item_query.ends_with("_log") {
+                            world.find_nearest_block_matching(&bot.dimension, bot.pos.to_block_pos(), "_log", 24, 10)
+                        } else {
+                            None
+                        }
+                    });
+                if let Some((found_pos, _)) = found {
+                    active_block = Some(found_pos);
+                    let waypoints = compute_resilient_waypoints(
+                        world,
+                        &bot.dimension,
+                        &bot.bot_id,
+                        bot.pos,
+                        found_pos,
+                        2,
+                        now_ms,
+                    );
+                    out.push(WireMessage::SetWaypointPath {
+                        path_id: seq(),
+                        dimension: plan.dimension.clone(),
+                        nodes: waypoints,
+                    });
+                } else if plan.step_ticks % 4 == 1 {
+                    // Ask live Minecraft ServerLevel directly to search & break if in reach!
+                    let q = if plan.step_ticks >= 5 && item_query.ends_with("_log") {
+                        "log"
+                    } else {
+                        item_query.as_str()
+                    };
+                    out.push(WireMessage::UniversalCommand {
+                        action_id: seq(),
+                        action_kind: "bot.gather_nearest".into(),
+                        payload_json: serde_json::json!({
+                            "query": q,
+                            "radius": 24,
+                            "mineIfInReach": true
+                        })
+                        .to_string(),
+                    });
+                }
+            }
+
+            if let Some(target_pos) = active_block {
+                let d = bot.pos.distance(Vec3d::new(
+                    target_pos.x as f64 + 0.5,
+                    target_pos.y as f64 + 0.5,
+                    target_pos.z as f64 + 0.5,
+                ));
+                if d <= 4.2 {
+                    out.push(WireMessage::MotorCommand {
+                        action_id: seq(),
+                        kind: MotorKind::DigBlock,
+                        pos: Some(target_pos),
+                        face: Some(BlockFace::Up),
+                        block_state: None,
+                        entity_id: None,
+                        hotbar_slot: None,
+                        look_yaw: bot.yaw,
+                        look_pitch: bot.pitch,
+                    });
+                    // Mark block cleared in cache so next iteration targets next tree/ore block
+                    world.set_block(&bot.dimension, target_pos, myriad_nav::BlockProfile::air());
+                    gathered += 1;
+                    active_block = None;
+                } else if plan.step_ticks % 10 == 0 {
+                    let waypoints = compute_resilient_waypoints(
+                        world,
+                        &bot.dimension,
+                        &bot.bot_id,
+                        bot.pos,
+                        target_pos,
+                        2,
+                        now_ms,
+                    );
+                    out.push(WireMessage::SetWaypointPath {
+                        path_id: seq(),
+                        dimension: plan.dimension.clone(),
+                        nodes: waypoints,
+                    });
+                }
+            }
+
+            let not_found_timeout = active_block.is_none() && gathered == 0 && plan.step_ticks >= 16;
+            if gathered >= target_qty || plan.step_ticks >= 160 || not_found_timeout {
+                if not_found_timeout {
+                    let short = item_query
+                        .split(':')
+                        .next_back()
+                        .unwrap_or(&item_query)
+                        .replace('_', " ");
+                    out.push(WireMessage::SendChatOut {
+                        message: format!(
+                            "[{}] Didn't spot any {} nearby right now — ask me to explore further if needed!",
+                            bot.bot_name, short
+                        ),
+                    });
+                }
+                out.push(WireMessage::SetWaypointPath {
+                    path_id: seq(),
+                    dimension: plan.dimension.clone(),
+                    nodes: vec![],
+                });
+                advance = true;
+            } else {
+                plan.steps[step_idx].kind = HtnStageKind::GatherBlockLoop {
+                    item_query,
+                    target_qty,
+                    gathered,
+                    active_block,
+                };
+            }
+        }
+
+        HtnStageKind::HuntHostilesLoop { radius } => {
+            if plan.step_ticks % 3 == 1 {
+                out.push(WireMessage::UniversalCommand {
+                    action_id: seq(),
+                    action_kind: "bot.attack_nearest_hostile".into(),
+                    payload_json: serde_json::json!({ "radius": radius as f64 }).to_string(),
+                });
+            }
+            if plan.step_ticks >= 32 {
+                advance = true;
+            }
+        }
+
+        HtnStageKind::ExploreStep { origin, radius } => {
+            let angle = ((now_ms % 360) as f64).to_radians();
+            let dist = (radius as f64).clamp(8.0, 32.0);
+            let tx = origin.x + (angle.cos() * dist).round() as i32;
+            let tz = origin.z + (angle.sin() * dist).round() as i32;
+            let ty = find_surface_y_near(world, &bot.dimension, tx, origin.y, tz).unwrap_or(origin.y);
+            let target = BlockPos::new(tx, ty, tz);
+            if first_tick {
+                let waypoints = compute_resilient_waypoints(
+                    world,
+                    &bot.dimension,
+                    &bot.bot_id,
+                    bot.pos,
+                    target,
+                    2,
+                    now_ms,
+                );
+                out.push(WireMessage::SetWaypointPath {
+                    path_id: seq(),
+                    dimension: plan.dimension.clone(),
+                    nodes: waypoints,
+                });
+            }
+            let d = bot.pos.distance(Vec3d::new(target.x as f64 + 0.5, target.y as f64, target.z as f64 + 0.5));
+            if d <= 3.0 || plan.step_ticks >= 60 {
+                out.push(WireMessage::SetWaypointPath {
+                    path_id: seq(),
+                    dimension: plan.dimension.clone(),
+                    nodes: vec![],
+                });
+                advance = true;
+            }
+        }
+
+        HtnStageKind::DropToPlayer { player, item, qty } => {
+            if first_tick {
+                out.push(WireMessage::UniversalCommand {
+                    action_id: seq(),
+                    action_kind: "bot.drop_to_player".into(),
+                    payload_json: serde_json::json!({
+                        "player": player,
+                        "item": item.unwrap_or_default(),
+                        "qty": qty
+                    })
+                    .to_string(),
+                });
+            }
+            if plan.step_ticks >= 2 {
+                advance = true;
+            }
+        }
+
+        HtnStageKind::CraftItemReal { item_id, qty } => {
+            if first_tick {
+                out.push(WireMessage::UniversalCommand {
+                    action_id: seq(),
+                    action_kind: "bot.craft".into(),
+                    payload_json: serde_json::json!({
+                        "item": item_id,
+                        "qty": qty
+                    })
+                    .to_string(),
+                });
+            }
+            if plan.step_ticks >= 2 {
+                advance = true;
+            }
+        }
+
+        HtnStageKind::LookAtPlayer { player, greet } => {
+            if first_tick {
+                out.push(WireMessage::UniversalCommand {
+                    action_id: seq(),
+                    action_kind: "bot.look_at".into(),
+                    payload_json: serde_json::json!({
+                        "player": player,
+                        "greet": greet
+                    })
+                    .to_string(),
+                });
+            }
+            if plan.step_ticks >= 2 {
+                advance = true;
+            }
+        }
+
         HtnStageKind::EquipTool { .. } => {
             if first_tick {
                 let slot = select_best_tool(&bot.slots, block_traits::SOLID, true).unwrap_or(0);
@@ -430,7 +1012,14 @@ pub fn step_htn_plan(
                 advance = true;
             }
         }
-        HtnStageKind::CraftCheck { .. } => {
+        HtnStageKind::CraftCheck { item_id, qty } => {
+            if first_tick {
+                out.push(WireMessage::UniversalCommand {
+                    action_id: seq(),
+                    action_kind: "bot.craft".into(),
+                    payload_json: serde_json::json!({ "item": item_id, "qty": qty }).to_string(),
+                });
+            }
             if plan.step_ticks >= 2 {
                 advance = true;
             }

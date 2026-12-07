@@ -1,8 +1,10 @@
+use crate::bridges::llm_client::ProceduralStepDto;
+use crate::community::format_contract_ack;
 use crate::roles::{BotRoleProfile, SkillDomain};
 use myriad_wire::{BlockPos, ItemStackWire, Vec3d};
 use serde::{Deserialize, Serialize};
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub enum ContractKind {
     CollectPlayerLoot { player: String },
     PeerLootHandoff { miner_bot: String },
@@ -18,6 +20,11 @@ pub enum ContractKind {
     RescueTeammate { fallen_bot: String },
     FollowPlayer { player: String },
     GuardPlayer { player: String },
+    MoveTo { pos: Vec3d, label: String },
+    ExploreArea { origin: BlockPos, radius: u32 },
+    HuntHostiles { radius: u32 },
+    DropItems { player: String, item: Option<String>, qty: Option<u32> },
+    ProceduralSteps { steps: Vec<ProceduralStepDto> },
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -131,8 +138,22 @@ pub fn evaluate_bid(bot: &BotBidSnapshot, contract: &Contract) -> BidDecision {
         }
     }
 
+    let explicitly_requested = contract
+        .preferred_bot
+        .as_deref()
+        .map(|p| p.eq_ignore_ascii_case(&bot.bot_name))
+        .unwrap_or(false);
+    let general_order = matches!(
+        contract.kind,
+        ContractKind::MoveTo { .. }
+            | ContractKind::FollowPlayer { .. }
+            | ContractKind::ExploreArea { .. }
+            | ContractKind::GuardPlayer { .. }
+            | ContractKind::DropItems { .. }
+            | ContractKind::ProceduralSteps { .. }
+    );
     let role_w = bot.profile.weight_for(contract.required_domain);
-    if bot.profile.strict_specialist && role_w < 0.50 {
+    if bot.profile.strict_specialist && role_w < 0.50 && !explicitly_requested && !general_order {
         return BidDecision::Decline {
             bot_name: bot.bot_name.clone(),
             reason: format!(
@@ -188,7 +209,7 @@ pub fn run_contract_negotiation(
     let mut bids: Vec<BidDecision> = bots.iter().map(|b| evaluate_bid(b, contract)).collect();
 
     // Sort accepts by highest score descending
-    let mut best_winner: Option<(String, f32, f32)> = None;
+    let mut best_winner: Option<(String, f32, f32, f32)> = None;
     let mut declined_nearest: Option<(String, String, f32, bool)> = None;
 
     for bid in &bids {
@@ -197,14 +218,14 @@ pub fn run_contract_negotiation(
                 bot_name,
                 score,
                 eta_seconds,
-                ..
+                distance_blocks,
             } => {
                 if best_winner
                     .as_ref()
-                    .map(|(_, best_s, _)| *score > *best_s)
+                    .map(|(_, best_s, _, _)| *score > *best_s)
                     .unwrap_or(true)
                 {
-                    best_winner = Some((bot_name.clone(), *score, *eta_seconds));
+                    best_winner = Some((bot_name.clone(), *score, *eta_seconds, *distance_blocks));
                 }
             }
             BidDecision::Decline {
@@ -246,41 +267,35 @@ pub fn run_contract_negotiation(
     if let Some((ref decl_name, ref reason, decl_dist, ask_delegate)) = declined_nearest {
         let winner_dist = best_winner
             .as_ref()
-            .and_then(|(w, _, _)| {
-                bids.iter().find_map(|b| match b {
-                    BidDecision::Accept {
-                        bot_name,
-                        distance_blocks,
-                        ..
-                    } if bot_name == w => Some(*distance_blocks),
-                    _ => None,
-                })
-            })
+            .map(|(_, _, _, d)| *d)
             .unwrap_or(f32::INFINITY);
 
         if ask_delegate && (decl_dist <= winner_dist + 25.0 || best_winner.is_none()) {
             chat_announcements.push(format!(
-                "[{}] I am {} right now — can someone else go help?",
+                "[{}] I am {} right now — can someone else take this one?",
                 decl_name, reason
             ));
         }
     }
 
-    if let Some((ref w, _, eta)) = best_winner {
-        chat_announcements.push(format!(
-            "[{}] I'm free! On my way — I'll be there shortly (~{:.0}s).",
-            w, eta
+    if let Some((ref w, _, eta, dist)) = best_winner {
+        chat_announcements.push(format_contract_ack(
+            w,
+            contract,
+            eta,
+            dist,
+            contract.created_at_ms,
         ));
     } else if !bots.is_empty() {
         chat_announcements.push(
-            "[Myriad] All bots are currently occupied; queued this task for the next free bot."
+            "[Myriad] Everyone is tied up right now; queued this task for the next free teammate."
                 .to_string(),
         );
     }
 
     NegotiationOutcome {
         contract_id: contract.id.clone(),
-        winner: best_winner.map(|(n, _, _)| n),
+        winner: best_winner.map(|(n, _, _, _)| n),
         bids,
         chat_announcements,
     }

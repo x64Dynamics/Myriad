@@ -1,5 +1,6 @@
 pub mod bridges;
 pub mod cnp;
+pub mod community;
 pub mod domains;
 pub mod engine;
 pub mod executor;

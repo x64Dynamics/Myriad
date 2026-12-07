@@ -34,6 +34,8 @@ import java.util.Locale;
  * injects interactive in-GUI [Myriad Sort] on containers, and dispatches full UniversalCommand KVM controls.
  */
 public final class MyriadFabricClientMod implements ClientModInitializer {
+    private static MyriadFabricClientMod instance;
+
     private final LiveFrameStreamer frameStreamer = new LiveFrameStreamer();
     private final UniversalClientController controller = new UniversalClientController(frameStreamer);
     private final MyriadHudRenderer hudRenderer = new MyriadHudRenderer();
@@ -45,8 +47,23 @@ public final class MyriadFabricClientMod implements ClientModInitializer {
     private long lastReconnectAttemptMs = 0L;
     private boolean initializedOptions = false;
 
+    public static MyriadFabricClientMod getInstance() {
+        return instance;
+    }
+
+    public LiveFrameStreamer getFrameStreamer() {
+        return frameStreamer;
+    }
+
+    public void onPostRenderFrame(Minecraft mc) {
+        if (client != null && client.isConnected()) {
+            frameStreamer.captureOnRenderFrame(mc, client, botId);
+        }
+    }
+
     @Override
     public void onInitializeClient() {
+        instance = this;
         HudRenderCallback.EVENT.register(hudRenderer::render);
         ClientTickEvents.END_CLIENT_TICK.register(this::onClientTick);
         ScreenEvents.AFTER_INIT.register((mc, screen, scaledWidth, scaledHeight) -> {
@@ -138,7 +155,6 @@ public final class MyriadFabricClientMod implements ClientModInitializer {
                     sendClientInventorySnapshot(mc);
                 }
             }
-            frameStreamer.captureAndStream(mc, client, botId);
         }
     }
 
@@ -156,18 +172,19 @@ public final class MyriadFabricClientMod implements ClientModInitializer {
         int port = Integer.getInteger("myriad.brainPort", 9400);
         try {
             BrainSocketClient next = new BrainSocketClient(host, port);
+            WireTypes.BodyKind clientKind = Boolean.getBoolean("myriad.clientAutonomous")
+                    ? WireTypes.BodyKind.HEADLESS_MODDED_CLIENT
+                    : WireTypes.BodyKind.HUMAN_CLIENT;
             next.connect(new WireMessage.Hello(
                     botId,
                     botName,
-                    HeadlessRenderGate.shouldSkipWorldRender()
-                            ? WireTypes.BodyKind.HEADLESS_MODDED_CLIENT
-                            : WireTypes.BodyKind.HUMAN_CLIENT,
+                    clientKind,
                     "1.21.1",
                     "fabric",
                     "all_in_one",
-                    Arrays.asList("universal", "kvm", "video_stream", "worlds", "lan", "settings")));
+                    Arrays.asList("universal", "kvm", "video_stream", "worlds", "lan", "settings", "entity_camera")));
             this.client = next;
-            MyriadFabricMod.LOGGER.info("Client bot {} connected to Brain {}:{}", botName, host, port);
+            MyriadFabricMod.LOGGER.info("Client {} ({}) connected to Brain {}:{}", botName, clientKind, host, port);
         } catch (IOException ignored) {
         }
     }
@@ -181,12 +198,11 @@ public final class MyriadFabricClientMod implements ClientModInitializer {
                 WireMessage.UniversalCommand cmd = (WireMessage.UniversalCommand) msg;
                 UniversalClientController.DispatchOutcome res = controller.execute(mc, cmd.actionKind, cmd.payloadJson);
                 sendUniversalState(cmd.actionId, res.stateKind, MiniJson.stringify(res.payload));
-            } else if (msg instanceof WireMessage.SendChatOut) {
-                String text = ((WireMessage.SendChatOut) msg).message.replaceFirst("^\\[[^]]+\\]\\s*", "");
-                if (HeadlessRenderGate.shouldSkipWorldRender() && mc.getConnection() != null) {
-                    mc.getConnection().sendChat(text);
-                } else if (mc.player != null) {
-                    mc.player.displayClientMessage(Component.literal("Â§6[Myriad]Â§r " + text), false);
+            } else if (msg instanceof WireMessage.SendChatOut && mc.gui != null) {
+                // Never echo back via mc.getConnection().sendChat(), which triggers an infinite ServerMessageEvents loop
+                String text = ((WireMessage.SendChatOut) msg).message;
+                if (mc.getSingleplayerServer() == null && !text.isEmpty()) {
+                    mc.gui.getChat().addMessage(Component.literal(text));
                 }
             }
         }

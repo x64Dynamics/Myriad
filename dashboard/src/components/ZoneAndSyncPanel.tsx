@@ -13,9 +13,15 @@ export const ZoneAndSyncPanel: React.FC<Props> = ({ zones, onRefresh }) => {
   const [schemStatus, setSchemStatus] = useState<string>('');
 
   return (
-    <div className="main-grid">
+    <div className="split-even">
       <div className="card">
-        <h2>Zones & Safety Boundaries</h2>
+        <div className="card-header">
+          <div>
+            <h2>Zones &amp; Safety Boundaries</h2>
+            <p className="subtext">Protect home bases from breaking or designate work/quarry volumes.</p>
+          </div>
+          <span className="tag">{zones.length} zones</span>
+        </div>
         <div className="row">
           <input value={zoneName} onChange={(e) => setZoneName(e.target.value)} placeholder="Zone name" />
           <select value={zoneKind} onChange={(e) => setZoneKind(e.target.value)}>
@@ -40,30 +46,43 @@ export const ZoneAndSyncPanel: React.FC<Props> = ({ zones, onRefresh }) => {
           </button>
         </div>
 
-        <table>
-          <thead>
-            <tr>
-              <th>Zone</th>
-              <th>Kind</th>
-              <th>Bounds</th>
-            </tr>
-          </thead>
-          <tbody>
-            {zones.map((z) => (
-              <tr key={z.name}>
-                <td><strong>{z.name}</strong></td>
-                <td><span className="pill">{z.kind}</span></td>
-                <td>
-                  ({z.min.x},{z.min.y},{z.min.z}) → ({z.max.x},{z.max.y},{z.max.z})
-                </td>
+        {zones.length === 0 ? (
+          <p className="subtext">No safety or work zones defined yet.</p>
+        ) : (
+          <table>
+            <thead>
+              <tr>
+                <th>Zone</th>
+                <th>Kind</th>
+                <th>Bounds</th>
               </tr>
-            ))}
-          </tbody>
-        </table>
+            </thead>
+            <tbody>
+              {zones.map((z) => (
+                <tr key={z.name}>
+                  <td><strong>{z.name}</strong></td>
+                  <td>
+                    <span className={`tag ${z.kind === 'protected' ? 'amber' : 'sky'}`}>
+                      {z.kind}
+                    </span>
+                  </td>
+                  <td className="mono">
+                    ({z.min.x}, {z.min.y}, {z.min.z}) → ({z.max.x}, {z.max.y}, {z.max.z})
+                  </td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        )}
       </div>
 
       <div className="card">
-        <h2>Schematics & Google Drive Cloud Sync</h2>
+        <div className="card-header">
+          <div>
+            <h2>Schematics &amp; Google Drive Cloud Sync</h2>
+            <p className="subtext">Validate build schematics and synchronize state snapshots.</p>
+          </div>
+        </div>
         <div className="row">
           <button
             className="secondary"
@@ -95,8 +114,8 @@ export const ZoneAndSyncPanel: React.FC<Props> = ({ zones, onRefresh }) => {
             Sync Now (Drive / Mirror)
           </button>
         </div>
-        {schemStatus && <span className="pill accent">{schemStatus}</span>}
-        {syncResult && <span className="pill online">{syncResult}</span>}
+        {schemStatus && <span className="tag sky">{schemStatus}</span>}
+        {syncResult && <span className="tag emerald">{syncResult}</span>}
       </div>
     </div>
   );

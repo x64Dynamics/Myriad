@@ -1,7 +1,8 @@
-use myriad_wire::BlockPos;
+use crate::bridges::llm_client::ProceduralStepDto;
+use myriad_wire::{BlockPos, Vec3d};
 use serde::{Deserialize, Serialize};
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub enum IntentKind {
     CollectPlayerLoot,
     BringItems { item: String, qty: u32 },
@@ -21,11 +22,22 @@ pub enum IntentKind {
     RescueTeammate { bot_name: String },
     FollowPlayer,
     GuardPlayer,
-    Greeting,
+    ComeToPlayer,
+    GoToCoords { pos: Vec3d, label: String },
+    ExploreArea { radius: u32, direction: Option<String> },
+    HuntHostiles { radius: u32 },
+    DropItems { item: Option<String>, qty: Option<u32> },
+    StopTask,
     PauseBot,
     ResumeBot,
     StatusReport,
     ApproveAction { approval_id: String, approved: bool },
+    ChatConversation { message: String, kind: String },
+    ProceduralPlan {
+        summary: String,
+        steps: Vec<ProceduralStepDto>,
+        reply: String,
+    },
     HelpOrUnknown { raw: String },
 }
 
@@ -45,7 +57,7 @@ pub struct OfflineNlu {
 
 impl Default for OfflineNlu {
     fn default() -> Self {
-        Self::new(&["Kyro".into(), "Kingo".into()])
+        Self::new(&["Kyro".into(), "Kingo".into(), "ScoutProto".into()])
     }
 }
 
@@ -58,10 +70,13 @@ impl OfflineNlu {
             ("minecraft:nether_star".into(), vec!["nether star", "nether stars"].into_iter().map(String::from).collect()),
             ("minecraft:beacon".into(), vec!["beacon", "beacons"].into_iter().map(String::from).collect()),
             ("minecraft:netherite_ingot".into(), vec!["netherite", "netherite ingot", "netherite ingots"].into_iter().map(String::from).collect()),
-            ("minecraft:iron_ingot".into(), vec!["iron", "iron ingot", "iron ingots"].into_iter().map(String::from).collect()),
-            ("minecraft:coal".into(), vec!["coal", "fuel"].into_iter().map(String::from).collect()),
-            ("minecraft:cobblestone".into(), vec!["cobble", "cobblestone"].into_iter().map(String::from).collect()),
-            ("minecraft:oak_log".into(), vec!["wood", "logs", "oak log"].into_iter().map(String::from).collect()),
+            ("minecraft:iron_ingot".into(), vec!["iron", "iron ingot", "iron ingots", "iron ore"].into_iter().map(String::from).collect()),
+            ("minecraft:gold_ingot".into(), vec!["gold", "gold ore", "gold ingot"].into_iter().map(String::from).collect()),
+            ("minecraft:coal".into(), vec!["coal", "coal ore", "fuel"].into_iter().map(String::from).collect()),
+            ("minecraft:cobblestone".into(), vec!["cobble", "cobblestone", "stone"].into_iter().map(String::from).collect()),
+            ("minecraft:oak_log".into(), vec!["wood", "logs", "log", "oak log", "oak logs", "oak tree", "oak trees", "tree", "trees"].into_iter().map(String::from).collect()),
+            ("minecraft:oak_planks".into(), vec!["planks", "oak planks"].into_iter().map(String::from).collect()),
+            ("minecraft:stick".into(), vec!["stick", "sticks"].into_iter().map(String::from).collect()),
             ("minecraft:firework_rocket".into(), vec!["rocket", "rockets", "firework"].into_iter().map(String::from).collect()),
             ("minecraft:cooked_beef".into(), vec!["steak", "food", "beef"].into_iter().map(String::from).collect()),
             ("minecraft:redstone".into(), vec!["redstone", "redstone dust"].into_iter().map(String::from).collect()),
@@ -159,7 +174,7 @@ impl OfflineNlu {
             };
         }
 
-        // 3. Pause / Resume / Status
+        // 3. Pause / Resume / StopTask / Status
         if cleaned.starts_with("pause") || cleaned.contains("stop working") || cleaned.contains("halt") {
             return ParsedIntent {
                 intent: IntentKind::PauseBot,
@@ -167,6 +182,22 @@ impl OfflineNlu {
                 target_bot,
                 raw_text: raw.to_string(),
                 trace_tags: vec!["control".into()],
+            };
+        }
+        if cleaned == "stop"
+            || cleaned.starts_with("stop ")
+            || cleaned.contains("cancel")
+            || cleaned.contains("stand down")
+            || cleaned.contains("wait here")
+            || cleaned.contains("nevermind")
+            || cleaned.contains("stay there")
+        {
+            return ParsedIntent {
+                intent: IntentKind::StopTask,
+                confidence: 0.94,
+                target_bot,
+                raw_text: raw.to_string(),
+                trace_tags: vec!["control".into(), "stop".into()],
             };
         }
         if cleaned.starts_with("resume") || cleaned.contains("back to work") || cleaned.contains("continue") {
@@ -178,7 +209,12 @@ impl OfflineNlu {
                 trace_tags: vec!["control".into()],
             };
         }
-        if cleaned == "status" || cleaned.contains("what are you doing") || cleaned.contains("bot status") {
+        if cleaned == "status"
+            || cleaned.contains("what are you doing")
+            || cleaned.contains("bot status")
+            || cleaned.contains("where are you")
+            || cleaned.contains("what do you have")
+        {
             return ParsedIntent {
                 intent: IntentKind::StatusReport,
                 confidence: 0.95,
@@ -186,6 +222,11 @@ impl OfflineNlu {
                 raw_text: raw.to_string(),
                 trace_tags: vec!["status".into()],
             };
+        }
+
+        // 3b. Native multi-clause procedural action planner ("chop 4 oak logs then craft planks and bring them to me")
+        if let Some(chain) = self.parse_procedural_chain(raw, &cleaned, &target_bot) {
+            return chain;
         }
 
         // 4. Compare multi-strategy routes
@@ -205,7 +246,7 @@ impl OfflineNlu {
             };
         }
 
-        // 5. Redstone & Schematics (checked before SortStorage so "item sorter" never triggers chest-sort)
+        // 5. Redstone & Schematics
         if cleaned.contains("diagnose") || cleaned.contains("why did") || cleaned.contains("clogged") || cleaned.contains("broken redstone") {
             return ParsedIntent {
                 intent: IntentKind::DiagnoseRedstone { origin: coords },
@@ -286,7 +327,95 @@ impl OfflineNlu {
             };
         }
 
-        // 7. Keep in stock / Autopilot thresholds & Crafting
+        // 7. Follow / Guard / Come Here / Go To Coords / Explore
+        if cleaned.contains("follow me") || cleaned.contains("follow ") || cleaned == "follow" {
+            return ParsedIntent {
+                intent: IntentKind::FollowPlayer,
+                confidence: 0.94,
+                target_bot,
+                raw_text: raw.to_string(),
+                trace_tags: vec!["concierge".into(), "follow".into()],
+            };
+        }
+        if cleaned.contains("guard me") || cleaned.contains("protect me") || cleaned.contains("watch my back") {
+            return ParsedIntent {
+                intent: IntentKind::GuardPlayer,
+                confidence: 0.94,
+                target_bot,
+                raw_text: raw.to_string(),
+                trace_tags: vec!["combat".into(), "guard".into()],
+            };
+        }
+        if cleaned.contains("come here")
+            || cleaned.contains("come to me")
+            || cleaned.contains("over here")
+            || cleaned.contains("come over")
+            || cleaned.contains("get over here")
+            || cleaned == "come"
+        {
+            return ParsedIntent {
+                intent: IntentKind::ComeToPlayer,
+                confidence: 0.95,
+                target_bot,
+                raw_text: raw.to_string(),
+                trace_tags: vec!["navigation".into(), "come_here".into()],
+            };
+        }
+        if let Some(c) = coords {
+            if cleaned.contains("go")
+                || cleaned.contains("walk")
+                || cleaned.contains("head")
+                || cleaned.contains("move")
+                || cleaned.contains("run")
+                || cleaned.contains("travel")
+            {
+                return ParsedIntent {
+                    intent: IntentKind::GoToCoords {
+                        pos: Vec3d::new(c.x as f64 + 0.5, c.y as f64, c.z as f64 + 0.5),
+                        label: format!("({}, {}, {})", c.x, c.y, c.z),
+                    },
+                    confidence: 0.95,
+                    target_bot,
+                    raw_text: raw.to_string(),
+                    trace_tags: vec!["navigation".into(), "coords".into()],
+                };
+            }
+        }
+        // 2-number coordinate fallback: "go to x z" -> wait for y resolution later via negative sentinel or keep y=64
+        if cleaned.contains("explore")
+            || cleaned.contains("scout")
+            || cleaned.contains("look around")
+            || cleaned.contains("wander")
+            || cleaned.contains("patrol")
+        {
+            let dir = ["north", "south", "east", "west"]
+                .iter()
+                .find(|d| cleaned.contains(**d))
+                .map(|d| (*d).to_string());
+            return ParsedIntent {
+                intent: IntentKind::ExploreArea {
+                    radius: qty.unwrap_or(18).clamp(6, 64),
+                    direction: dir,
+                },
+                confidence: 0.91,
+                target_bot,
+                raw_text: raw.to_string(),
+                trace_tags: vec!["explore".into()],
+            };
+        }
+
+        // 8. Drop items to player
+        if cleaned.contains("drop") || cleaned.contains("give me") || cleaned.contains("hand me") || cleaned.contains("toss me") {
+            return ParsedIntent {
+                intent: IntentKind::DropItems { item, qty },
+                confidence: 0.90,
+                target_bot,
+                raw_text: raw.to_string(),
+                trace_tags: vec!["courier".into(), "drop".into()],
+            };
+        }
+
+        // 9. Keep in stock / Autopilot thresholds & Crafting
         if cleaned.contains("keep") && (cleaned.contains("stock") || cleaned.contains("stocked") || cleaned.contains("buffer")) {
             return ParsedIntent {
                 intent: IntentKind::MaintainStock {
@@ -302,8 +431,8 @@ impl OfflineNlu {
         if cleaned.contains("craft") || cleaned.contains("make me") || cleaned.contains("smelt") {
             return ParsedIntent {
                 intent: IntentKind::CraftItem {
-                    item: item.unwrap_or_else(|| "gt:lv_circuit".into()),
-                    qty: qty.unwrap_or(1),
+                    item: item.unwrap_or_else(|| "minecraft:torch".into()),
+                    qty: qty.unwrap_or(4),
                 },
                 confidence: 0.91,
                 target_bot,
@@ -321,7 +450,7 @@ impl OfflineNlu {
             };
         }
 
-        // 8. Bring / Deliver items
+        // 10. Bring / Deliver items
         if cleaned.contains("bring me") || cleaned.contains("get me") || cleaned.contains("restock") || cleaned.contains("deliver") {
             return ParsedIntent {
                 intent: IntentKind::BringItems {
@@ -335,7 +464,18 @@ impl OfflineNlu {
             };
         }
 
-        // 9. Mine / Quarry
+        // 11. Hunt hostiles
+        if cleaned.contains("kill") || cleaned.contains("attack") || cleaned.contains("hunt") || cleaned.contains("hostile") || cleaned.contains("zombie") || cleaned.contains("skeleton") {
+            return ParsedIntent {
+                intent: IntentKind::HuntHostiles { radius: qty.unwrap_or(14) },
+                confidence: 0.91,
+                target_bot,
+                raw_text: raw.to_string(),
+                trace_tags: vec!["combat".into()],
+            };
+        }
+
+        // 12. Mine / Quarry / Chop / Gather
         if cleaned.contains("quarry") || cleaned.contains("excavate") {
             return ParsedIntent {
                 intent: IntentKind::QuarryArea { depth_y: -54 },
@@ -345,20 +485,31 @@ impl OfflineNlu {
                 trace_tags: vec!["mining".into(), "quarry".into()],
             };
         }
-        if cleaned.contains("mine") || cleaned.contains("dig") {
+        if cleaned.contains("mine")
+            || cleaned.contains("dig")
+            || cleaned.contains("chop")
+            || cleaned.contains("gather")
+            || cleaned.contains("cut ")
+            || cleaned.contains("get some")
+        {
+            let default_res = if cleaned.contains("chop") || cleaned.contains("tree") || cleaned.contains("wood") || cleaned.contains("log") {
+                "minecraft:oak_log"
+            } else {
+                "minecraft:iron_ore"
+            };
             return ParsedIntent {
                 intent: IntentKind::MineResource {
-                    item: item.unwrap_or_else(|| "minecraft:diamond_ore".into()),
-                    qty: qty.unwrap_or(64),
+                    item: item.unwrap_or_else(|| default_res.into()),
+                    qty: qty.unwrap_or(6),
                 },
                 confidence: 0.91,
                 target_bot,
                 raw_text: raw.to_string(),
-                trace_tags: vec!["mining".into()],
+                trace_tags: vec!["mining".into(), "gather".into()],
             };
         }
 
-        // 10. Farm / Villager / Follow / Guard
+        // 13. Farm / Villager
         if cleaned.contains("harvest") || cleaned.contains("replant") || cleaned.contains("breed") || cleaned.contains("farm") {
             return ParsedIntent {
                 intent: IntentKind::HarvestFarm { crop: item },
@@ -384,43 +535,29 @@ impl OfflineNlu {
                 trace_tags: vec!["villager".into()],
             };
         }
-        if cleaned.contains("follow me")
-            || cleaned.contains("come here")
-            || cleaned.contains("come to me")
-            || cleaned.contains("come over")
-            || cleaned.contains("over here")
-            || cleaned.contains("walk here")
-            || tokens.iter().any(|t| *t == "come")
-        {
+
+        // 14. Conversational / Casual Greetings / Questions
+        let is_greeting = tokens.iter().any(|t| {
+            let w = t.trim_matches(|c: char| !c.is_alphanumeric());
+            matches!(w, "hi" | "hey" | "hello" | "yo" | "sup" | "morning" | "evening" | "thanks" | "thank" | "ty" | "gg" | "nice")
+        });
+        let is_question = cleaned.ends_with('?')
+            || cleaned.contains("how are you")
+            || cleaned.contains("what's up")
+            || cleaned.contains("whats up")
+            || cleaned.contains("who are you")
+            || cleaned.contains("can you")
+            || is_greeting;
+        if is_question || tokens.len() <= 8 {
             return ParsedIntent {
-                intent: IntentKind::FollowPlayer,
-                confidence: 0.94,
+                intent: IntentKind::ChatConversation {
+                    message: raw.to_string(),
+                    kind: if is_greeting { "greeting".into() } else { "social".into() },
+                },
+                confidence: if is_greeting { 0.85 } else { 0.35 },
                 target_bot,
                 raw_text: raw.to_string(),
-                trace_tags: vec!["concierge".into()],
-            };
-        }
-        if cleaned.contains("guard me") || cleaned.contains("protect me") {
-            return ParsedIntent {
-                intent: IntentKind::GuardPlayer,
-                confidence: 0.94,
-                target_bot,
-                raw_text: raw.to_string(),
-                trace_tags: vec!["combat".into()],
-            };
-        }
-        if tokens.iter().any(|t| {
-            matches!(
-                t.trim_matches(|c: char| !c.is_alphanumeric()),
-                "hi" | "hii" | "hiii" | "hello" | "hey" | "yo" | "sup" | "greetings"
-            )
-        }) {
-            return ParsedIntent {
-                intent: IntentKind::Greeting,
-                confidence: 0.92,
-                target_bot,
-                raw_text: raw.to_string(),
-                trace_tags: vec!["social".into()],
+                trace_tags: vec!["chat".into()],
             };
         }
 
@@ -458,7 +595,9 @@ impl OfflineNlu {
                         return Some(n * 64);
                     }
                 }
-                return Some(n);
+                if (1..=4096).contains(&n) {
+                    return Some(n);
+                }
             }
         }
         if cleaned.contains("a stack") {
@@ -484,12 +623,294 @@ impl OfflineNlu {
     }
 
     fn extract_coords(&self, tokens: &[&str]) -> Option<BlockPos> {
-        let nums: Vec<i32> = tokens.iter().filter_map(|t| t.parse::<i32>().ok()).collect();
+        let nums: Vec<i32> = tokens
+            .iter()
+            .filter_map(|t| {
+                let clean = t.trim_matches(|c: char| c == ',' || c == '(' || c == ')' || c == 'x' || c == 'y' || c == 'z' || c == '=');
+                clean.parse::<f64>().ok().map(|v| v.round() as i32)
+            })
+            .collect();
         if nums.len() >= 3 {
             let n = nums.len();
             Some(BlockPos::new(nums[n - 3], nums[n - 2], nums[n - 1]))
         } else {
             None
         }
+    }
+
+    fn parse_procedural_chain(
+        &self,
+        raw: &str,
+        cleaned: &str,
+        target_bot: &Option<String>,
+    ) -> Option<ParsedIntent> {
+        if cleaned.contains("harvest and replant")
+            || cleaned.contains("inventory is full")
+            || cleaned.contains("inv is full")
+            || cleaned.contains("pick up drops")
+            || cleaned.contains("pickup drops")
+        {
+            return None;
+        }
+        let has_multi_sep = cleaned.contains(" and then ")
+            || cleaned.contains(", then ")
+            || cleaned.contains(" then ")
+            || cleaned.contains(" after that ")
+            || cleaned.contains(" and ");
+        if !has_multi_sep {
+            return None;
+        }
+
+        let normalized = cleaned
+            .replace(" and then ", "\n")
+            .replace(", then ", "\n")
+            .replace(" after that ", "\n")
+            .replace(" then ", "\n")
+            .replace(" and ", "\n");
+        let clauses: Vec<&str> = normalized
+            .split('\n')
+            .map(str::trim)
+            .filter(|c| !c.is_empty())
+            .collect();
+        if clauses.len() < 2 {
+            return None;
+        }
+
+        let mut steps: Vec<ProceduralStepDto> = Vec::new();
+        let mut last_item: Option<String> = None;
+        let mut last_qty: Option<u32> = None;
+        let mut matched_clauses = 0usize;
+
+        for clause in clauses {
+            let toks: Vec<&str> = clause.split_whitespace().collect();
+            let c_qty = self.extract_quantity(clause, &toks);
+            let c_item = self.extract_item(clause);
+            let c_coords = self.extract_coords(&toks);
+
+            if clause.contains("come here")
+                || clause.contains("come to me")
+                || clause.contains("come over")
+                || clause.contains("over here")
+                || clause == "come"
+            {
+                steps.push(ProceduralStepDto {
+                    action: "move_to_player".into(),
+                    target: None,
+                    item: None,
+                    qty: None,
+                    x: None,
+                    y: None,
+                    z: None,
+                    radius: None,
+                });
+                matched_clauses += 1;
+            } else if clause.contains("follow") {
+                steps.push(ProceduralStepDto {
+                    action: "follow".into(),
+                    target: None,
+                    item: None,
+                    qty: None,
+                    x: None,
+                    y: None,
+                    z: None,
+                    radius: None,
+                });
+                matched_clauses += 1;
+            } else if clause.contains("guard") || clause.contains("protect") {
+                steps.push(ProceduralStepDto {
+                    action: "guard".into(),
+                    target: None,
+                    item: None,
+                    qty: None,
+                    x: None,
+                    y: None,
+                    z: None,
+                    radius: None,
+                });
+                matched_clauses += 1;
+            } else if let Some(bp) = c_coords {
+                steps.push(ProceduralStepDto {
+                    action: "move_to".into(),
+                    target: None,
+                    item: None,
+                    qty: None,
+                    x: Some(bp.x as f64 + 0.5),
+                    y: Some(bp.y as f64),
+                    z: Some(bp.z as f64 + 0.5),
+                    radius: None,
+                });
+                matched_clauses += 1;
+            } else if clause.contains("mine")
+                || clause.contains("chop")
+                || clause.contains("gather")
+                || clause.contains("cut ")
+                || clause.contains("dig")
+            {
+                let item = c_item.clone().unwrap_or_else(|| {
+                    if clause.contains("chop") || clause.contains("wood") || clause.contains("log") {
+                        "minecraft:oak_log".into()
+                    } else {
+                        "minecraft:iron_ore".into()
+                    }
+                });
+                let qty = c_qty.unwrap_or(4);
+                last_item = Some(item.clone());
+                last_qty = Some(qty);
+                steps.push(ProceduralStepDto {
+                    action: "gather_block".into(),
+                    target: None,
+                    item: Some(item),
+                    qty: Some(qty),
+                    x: None,
+                    y: None,
+                    z: None,
+                    radius: None,
+                });
+                matched_clauses += 1;
+            } else if clause.contains("craft") || clause.contains("make ") || clause.contains("smelt") {
+                let item = c_item
+                    .clone()
+                    .or_else(|| last_item.clone())
+                    .unwrap_or_else(|| "minecraft:oak_planks".into());
+                let qty = c_qty.or(last_qty).unwrap_or(4);
+                last_item = Some(item.clone());
+                last_qty = Some(qty);
+                steps.push(ProceduralStepDto {
+                    action: "craft".into(),
+                    target: None,
+                    item: Some(item),
+                    qty: Some(qty),
+                    x: None,
+                    y: None,
+                    z: None,
+                    radius: None,
+                });
+                matched_clauses += 1;
+            } else if toks.iter().any(|&t| t == "drop" || t == "toss")
+                || clause.contains("give me")
+                || clause.contains("bring them")
+                || clause.contains("bring it")
+                || clause.contains("bring me")
+                || clause.contains("hand me")
+            {
+                let item = c_item.clone().or_else(|| last_item.clone());
+                let qty = c_qty.or(last_qty).unwrap_or(16);
+                steps.push(ProceduralStepDto {
+                    action: "move_to_player".into(),
+                    target: None,
+                    item: None,
+                    qty: None,
+                    x: None,
+                    y: None,
+                    z: None,
+                    radius: None,
+                });
+                steps.push(ProceduralStepDto {
+                    action: "drop_to_player".into(),
+                    target: None,
+                    item,
+                    qty: Some(qty),
+                    x: None,
+                    y: None,
+                    z: None,
+                    radius: None,
+                });
+                matched_clauses += 1;
+            } else if clause.contains("attack") || clause.contains("kill") || clause.contains("hunt") {
+                steps.push(ProceduralStepDto {
+                    action: "attack_hostiles".into(),
+                    target: None,
+                    item: None,
+                    qty: None,
+                    x: None,
+                    y: None,
+                    z: None,
+                    radius: Some(c_qty.unwrap_or(14)),
+                });
+                matched_clauses += 1;
+            } else if clause.contains("explore") || clause.contains("scout") || clause.contains("patrol") {
+                steps.push(ProceduralStepDto {
+                    action: "explore".into(),
+                    target: None,
+                    item: None,
+                    qty: None,
+                    x: None,
+                    y: None,
+                    z: None,
+                    radius: Some(c_qty.unwrap_or(18).clamp(6, 64)),
+                });
+                matched_clauses += 1;
+            } else if (clause.contains("sort") || clause.contains("organize"))
+                && (clause.contains("chest") || clause.contains("storage"))
+            {
+                steps.push(ProceduralStepDto {
+                    action: "sort_storage".into(),
+                    target: None,
+                    item: None,
+                    qty: None,
+                    x: None,
+                    y: None,
+                    z: None,
+                    radius: None,
+                });
+                matched_clauses += 1;
+            }
+        }
+
+        if matched_clauses < 2 || steps.len() < 2 {
+            return None;
+        }
+
+        let summary_desc: Vec<String> = steps
+            .iter()
+            .map(|s| match s.action.as_str() {
+                "move_to_player" => "walk over to you".into(),
+                "move_to" => format!(
+                    "walk to ({:.0}, {:.0}, {:.0})",
+                    s.x.unwrap_or(0.0),
+                    s.y.unwrap_or(64.0),
+                    s.z.unwrap_or(0.0)
+                ),
+                "follow" => "follow beside you".into(),
+                "guard" => "guard the area".into(),
+                "gather_block" => format!(
+                    "gather {}x {}",
+                    s.qty.unwrap_or(4),
+                    s.item
+                        .as_deref()
+                        .unwrap_or("oak_log")
+                        .split(':')
+                        .next_back()
+                        .unwrap_or("resources")
+                        .replace('_', " ")
+                ),
+                "craft" => format!(
+                    "craft {}x {}",
+                    s.qty.unwrap_or(4),
+                    s.item
+                        .as_deref()
+                        .unwrap_or("oak_planks")
+                        .split(':')
+                        .next_back()
+                        .unwrap_or("items")
+                        .replace('_', " ")
+                ),
+                "drop_to_player" => "hand over the items".into(),
+                "sort_storage" => "sort base chests".into(),
+                _ => s.action.clone(),
+            })
+            .collect();
+
+        Some(ParsedIntent {
+            intent: IntentKind::ProceduralPlan {
+                summary: raw.to_string(),
+                steps,
+                reply: format!("On it — lining up a multi-step plan: {}.", summary_desc.join(" → ")),
+            },
+            confidence: 0.93,
+            target_bot: target_bot.clone(),
+            raw_text: raw.to_string(),
+            trace_tags: vec!["procedural".into(), "multi_step".into()],
+        })
     }
 }

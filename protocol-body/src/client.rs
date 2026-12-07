@@ -787,7 +787,7 @@ impl ProtocolBotClient {
                         let dx = target.x - physics.pos.x;
                         let dz = target.z - physics.pos.z;
                         let horiz_dist = (dx * dx + dz * dz).sqrt();
-                        if horiz_dist < 0.35 && (target.y - physics.pos.y).abs() < 1.1 {
+                        if horiz_dist < 0.55 && (target.y - physics.pos.y).abs() <= 1.25 {
                             active_waypoints.pop_front();
                         } else {
                             let (tyaw, tpitch) = SmoothLookController::look_angles_to(
@@ -797,8 +797,21 @@ impl ProtocolBotClient {
                             let (nyaw, npitch) = look.step_toward(tyaw, tpitch);
                             physics.yaw = nyaw;
                             physics.pitch = npitch;
-                            move_in.forward = 1.0;
-                            if target.y > physics.pos.y + 0.4 {
+                            let mut yaw_err = (tyaw - nyaw) % 360.0;
+                            if yaw_err > 180.0 { yaw_err -= 360.0; }
+                            if yaw_err < -180.0 { yaw_err += 360.0; }
+                            let abs_err = yaw_err.abs();
+                            if abs_err > 65.0 {
+                                move_in.forward = 0.0;
+                                move_in.sprint = false;
+                            } else if abs_err > 25.0 {
+                                move_in.forward = (abs_err.to_radians().cos()).max(0.15);
+                                move_in.sprint = false;
+                            } else {
+                                move_in.forward = 1.0;
+                                move_in.sprint = horiz_dist > 2.2;
+                            }
+                            if target.y > physics.pos.y + 0.35 {
                                 move_in.jump = true;
                             }
                         }

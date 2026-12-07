@@ -25,11 +25,16 @@ export const WorldServerLanHub: React.FC<Props> = ({
   onSelectBot,
   onRefresh,
 }) => {
+  const clientCandidates = bots.filter(
+    (b) => b.body_kind === 'HumanClient' || b.body_kind === 'HeadlessModdedClient'
+  );
   const clientBot =
-    bots.find((b) => b.bot_name === selectedBot) ??
-    bots.find((b) => b.body_kind === 'HeadlessModdedClient') ??
+    clientCandidates.find((b) => b.bot_name === selectedBot) ??
+    clientCandidates[0] ??
+    bots.find((b) => b.bot_name === selectedBot && b.body_kind !== 'ServerPlugin') ??
     bots[0];
   const hostName = clientBot?.bot_name ?? '';
+  const serverCoordinator = bots.find((b) => b.body_kind === 'ServerPlugin') ?? clientBot;
 
   const [state, setState] = useState<UniversalBotState | null>(null);
   const [discoveredLan, setDiscoveredLan] = useState<LanWorldEntry[]>(lanWorlds);
@@ -39,10 +44,12 @@ export const WorldServerLanHub: React.FC<Props> = ({
   const [lanPort, setLanPort] = useState('');
   const [serverAddr, setServerAddr] = useState('127.0.0.1:25565');
   const [fakeName, setFakeName] = useState('Kyro');
-  const [fakeRole, setFakeRole] = useState('miner');
+  const [fakeRole, setFakeRole] = useState('all_in_one');
   const [protoName, setProtoName] = useState('ScoutProto');
   const [protoAddr, setProtoAddr] = useState('127.0.0.1:25565');
-  const [statusLog, setStatusLog] = useState('Ready for singleplayer, Open-to-LAN, server join, or FakePlayer/Protocol spawn');
+  const [statusLog, setStatusLog] = useState(
+    'Ready for singleplayer worlds, Open-to-LAN, multiplayer servers, or bot spawning.'
+  );
 
   useEffect(() => {
     setDiscoveredLan(lanWorlds);
@@ -54,15 +61,19 @@ export const WorldServerLanHub: React.FC<Props> = ({
         const st = await fetchBotState(hostName);
         setState(st);
       } catch {
-        // ignore
+        // ignore transient offline state
       }
     }
-    const lan = await fetchLanWorlds();
-    if (lan.length > 0) {
-      setDiscoveredLan(lan);
-      if (!protoAddr || protoAddr === '127.0.0.1:25565') {
-        setProtoAddr(lan[0].address);
+    try {
+      const lan = await fetchLanWorlds();
+      if (lan.length > 0) {
+        setDiscoveredLan(lan);
+        if (!protoAddr || protoAddr === '127.0.0.1:25565') {
+          setProtoAddr(lan[0].address);
+        }
       }
+    } catch {
+      // ignore
     }
   };
 
@@ -70,35 +81,47 @@ export const WorldServerLanHub: React.FC<Props> = ({
     void reloadSession();
   }, [hostName]);
 
-  const act = async (kind: string, payload: Record<string, unknown> = {}) => {
-    if (!hostName) {
-      setStatusLog('No client bot connected to execute client session actions.');
+  const act = async (
+    kind: string,
+    payload: Record<string, unknown> = {},
+    targetName: string = hostName
+  ) => {
+    if (!targetName) {
+      setStatusLog('No connected Minecraft client or server coordinator available.');
       return;
     }
-    setStatusLog(`Executing ${kind}...`);
-    const res = await sendBotAction(hostName, kind, payload, 4000);
-    setStatusLog(`${kind} -> ${JSON.stringify(res).slice(0, 180)}`);
-    await reloadSession();
-    onRefresh();
+    setStatusLog(`Executing ${kind} on ${targetName}...`);
+    try {
+      const res = await sendBotAction(targetName, kind, payload, 4000);
+      setStatusLog(`${kind} -> ${JSON.stringify(res).slice(0, 180)}`);
+      await reloadSession();
+      onRefresh();
+    } catch (err) {
+      setStatusLog(`${kind} error: ${err instanceof Error ? err.message : String(err)}`);
+    }
   };
 
   const worlds = state?.worlds?.worlds ?? [];
   const sess = state?.session ?? {};
 
   return (
-    <main className="main-grid">
-      <div style={{ display: 'flex', flexDirection: 'column', gap: 16 }}>
-        {/* Singleplayer Worlds & Launch */}
+    <div className="split-even">
+      <div className="stack-col">
+        {/* Singleplayer Worlds & Host Client */}
         <div className="card">
-          <div className="row" style={{ justifyContent: 'space-between' }}>
-            <h2>Singleplayer Worlds &amp; Host Client</h2>
+          <div className="card-header">
+            <div>
+              <h2>Singleplayer Worlds &amp; Host Client</h2>
+              <p className="subtext">Create worlds, load saves, or route client connections.</p>
+            </div>
             <div className="row">
               <select
+                aria-label="Host client selector"
                 value={hostName}
                 onChange={(e) => onSelectBot(e.target.value)}
               >
                 {bots.length === 0 && <option value="">No Host Bot Connected</option>}
-                {bots.map((b) => (
+                {(clientCandidates.length > 0 ? clientCandidates : bots).map((b) => (
                   <option key={b.bot_id} value={b.bot_name}>
                     {b.bot_name} ({b.body_kind})
                   </option>
@@ -110,10 +133,16 @@ export const WorldServerLanHub: React.FC<Props> = ({
             </div>
           </div>
 
-          <div className="row" style={{ fontSize: '0.82rem', color: 'var(--muted)' }}>
-            <span>In World: <strong style={{ color: 'var(--text)' }}>{String(sess.in_world ?? false)}</strong></span>
-            <span>LAN Port: <strong style={{ color: 'var(--accent)' }}>{String(sess.lan_port ?? 0)}</strong></span>
-            <span>Screen: <strong style={{ color: 'var(--text)' }}>{String(sess.screen_class ?? 'Unknown')}</strong></span>
+          <div className="row">
+            <span className={`tag ${sess.in_world ? 'emerald' : ''}`}>
+              In World: {String(sess.in_world ?? false)}
+            </span>
+            <span className="tag sky mono">
+              LAN Port: {String(sess.lan_port ?? 0)}
+            </span>
+            <span className="tag">
+              Screen: {String(sess.screen_class ?? 'Unknown')}
+            </span>
           </div>
 
           <div className="row">
@@ -163,8 +192,8 @@ export const WorldServerLanHub: React.FC<Props> = ({
                 {worlds.map((w) => (
                   <tr key={w.id}>
                     <td>{w.name}</td>
-                    <td>{w.game_mode}</td>
-                    <td><code>{w.id}</code></td>
+                    <td><span className="tag">{w.game_mode}</span></td>
+                    <td><span className="mono">{w.id}</span></td>
                     <td>
                       <button
                         className="secondary"
@@ -182,8 +211,11 @@ export const WorldServerLanHub: React.FC<Props> = ({
 
         {/* Open-to-LAN & Discovered LAN Broadcasts */}
         <div className="card">
-          <div className="row" style={{ justifyContent: 'space-between' }}>
-            <h2>LAN Worlds (:4445 Multicast)</h2>
+          <div className="card-header">
+            <div>
+              <h2>LAN Worlds (:4445 Multicast)</h2>
+              <p className="subtext">Broadcast active singleplayer worlds or scan LAN sessions.</p>
+            </div>
             <div className="row">
               <input
                 value={lanPort}
@@ -203,17 +235,14 @@ export const WorldServerLanHub: React.FC<Props> = ({
               >
                 Open World to LAN
               </button>
-              <button
-                className="secondary"
-                onClick={() => void act('session.scan_lan')}
-              >
+              <button className="secondary" onClick={() => void act('session.scan_lan')}>
                 Scan LAN
               </button>
             </div>
           </div>
 
           {discoveredLan.length === 0 ? (
-            <p style={{ color: 'var(--muted)', margin: 0, fontSize: '0.85rem' }}>
+            <p className="subtext">
               No LAN worlds announced yet. Click &ldquo;Open World to LAN&rdquo; while in singleplayer or open any LAN world on this network.
             </p>
           ) : (
@@ -229,35 +258,37 @@ export const WorldServerLanHub: React.FC<Props> = ({
                 {discoveredLan.map((lw) => (
                   <tr key={lw.address}>
                     <td>{lw.motd}</td>
-                    <td><code>{lw.address}</code></td>
-                    <td className="row">
-                      <button
-                        className="secondary"
-                        onClick={() =>
-                          void act('session.connect_server', {
-                            address: lw.address,
-                            name: lw.motd,
-                            lan: true,
-                          })
-                        }
-                      >
-                        Join (Client)
-                      </button>
-                      <button
-                        className="primary"
-                        onClick={async () => {
-                          const r = await spawnProtocolBot({
-                            bot_name: protoName,
-                            role: 'all_in_one',
-                            mc_addr: lw.address,
-                            mc_version: '1.21.1',
-                          });
-                          setStatusLog(`Spawned Protocol Bot: ${JSON.stringify(r)}`);
-                          onRefresh();
-                        }}
-                      >
-                        Send Protocol Bot
-                      </button>
+                    <td><span className="mono">{lw.address}</span></td>
+                    <td>
+                      <div className="row">
+                        <button
+                          className="secondary"
+                          onClick={() =>
+                            void act('session.connect_server', {
+                              address: lw.address,
+                              name: lw.motd,
+                              lan: true,
+                            })
+                          }
+                        >
+                          Join (Client)
+                        </button>
+                        <button
+                          className="primary"
+                          onClick={async () => {
+                            const r = await spawnProtocolBot({
+                              bot_name: protoName,
+                              role: 'all_in_one',
+                              mc_addr: lw.address,
+                              mc_version: '1.21.1',
+                            });
+                            setStatusLog(`Spawned Protocol Bot: ${JSON.stringify(r)}`);
+                            onRefresh();
+                          }}
+                        >
+                          Send Protocol Bot
+                        </button>
+                      </div>
                     </td>
                   </tr>
                 ))}
@@ -268,9 +299,14 @@ export const WorldServerLanHub: React.FC<Props> = ({
       </div>
 
       {/* Right column: Multiplayer Server Join + Real FakePlayer & Headless Protocol Bot Spawners */}
-      <div style={{ display: 'flex', flexDirection: 'column', gap: 16 }}>
+      <div className="stack-col">
         <div className="card">
-          <h2>Multiplayer Server Direct Connect</h2>
+          <div className="card-header">
+            <div>
+              <h2>Multiplayer Server Direct Connect</h2>
+              <p className="subtext">Connect or disconnect the active Fabric client instance.</p>
+            </div>
+          </div>
           <div className="row">
             <input
               value={serverAddr}
@@ -286,20 +322,21 @@ export const WorldServerLanHub: React.FC<Props> = ({
             >
               Connect
             </button>
-            <button
-              className="secondary"
-              onClick={() => void act('session.disconnect')}
-            >
+            <button className="secondary" onClick={() => void act('session.disconnect')}>
               Disconnect
             </button>
           </div>
         </div>
 
         <div className="card">
-          <h2>Spawn In-World FakePlayer (ServerPlayer)</h2>
-          <p style={{ color: 'var(--muted)', margin: 0, fontSize: '0.82rem' }}>
-            Spawns a genuine Minecraft ServerPlayer body with full survival inventory, item pickup, chunk visibility, and mining/building.
-          </p>
+          <div className="card-header">
+            <div>
+              <h2>Spawn In-World FakePlayer (ServerPlayer)</h2>
+              <p className="subtext">
+                Spawns a physical Fabric ServerPlayer entity with survival inventory, chunk streaming, and movement.
+              </p>
+            </div>
+          </div>
           <div className="row">
             <input
               value={fakeName}
@@ -308,8 +345,8 @@ export const WorldServerLanHub: React.FC<Props> = ({
               style={{ flex: 1 }}
             />
             <select value={fakeRole} onChange={(e) => setFakeRole(e.target.value)}>
-              <option value="miner">miner</option>
               <option value="all_in_one">all_in_one</option>
+              <option value="miner">miner</option>
               <option value="courier">courier</option>
               <option value="redstone">redstone</option>
               <option value="factory">factory</option>
@@ -319,7 +356,11 @@ export const WorldServerLanHub: React.FC<Props> = ({
             <button
               className="primary"
               onClick={() =>
-                void act('session.spawn_fake_player', { name: fakeName, role: fakeRole, distance: 4.0 })
+                void act(
+                  'session.spawn_fake_player',
+                  { name: fakeName, role: fakeRole, distance: 4.0 },
+                  serverCoordinator?.bot_name ?? hostName
+                )
               }
             >
               Spawn FakePlayer
@@ -328,10 +369,14 @@ export const WorldServerLanHub: React.FC<Props> = ({
         </div>
 
         <div className="card">
-          <h2>Spawn Headless Protocol Bot</h2>
-          <p style={{ color: 'var(--muted)', margin: 0, fontSize: '0.82rem' }}>
-            Spawns a zero-GPU Rust <code>ProtocolBotClient</code> directly to any local, LAN, or multiplayer server.
-          </p>
+          <div className="card-header">
+            <div>
+              <h2>Spawn Headless Protocol Bot</h2>
+              <p className="subtext">
+                Connects a zero-GPU Rust <span className="mono">ProtocolBotClient</span> directly to any local, LAN, or dedicated server.
+              </p>
+            </div>
+          </div>
           <div className="row">
             <input
               value={protoName}
@@ -364,28 +409,55 @@ export const WorldServerLanHub: React.FC<Props> = ({
         </div>
 
         <div className="card">
-          <h3>Connected Agents ({bots.length})</h3>
-          {bots.map((b) => (
-            <div key={b.bot_id} className="row" style={{ justifyContent: 'space-between', padding: '5px 8px', background: 'var(--panel-2)', borderRadius: 6 }}>
-              <span style={{ fontSize: '0.84rem' }}>
-                <strong>{b.bot_name}</strong> · {b.body_kind} ({b.mc_version})
-              </span>
-              <button
-                className="secondary"
-                onClick={async () => {
-                  await disconnectBot(b.bot_name);
-                  onRefresh();
+          <div className="card-header">
+            <h3>Connected Bodies &amp; Coordinators</h3>
+            <span className="tag sky">{bots.length} online</span>
+          </div>
+          <div className="stack-col" style={{ gap: 8 }}>
+            {bots.map((b) => (
+              <div
+                key={b.bot_id}
+                className="row"
+                style={{
+                  justifyContent: 'space-between',
+                  padding: '8px 10px',
+                  background: 'rgba(255,255,255,0.03)',
+                  borderRadius: 'var(--radius-sm)',
+                  border: '1px solid var(--border-subtle)',
                 }}
               >
-                Disconnect
-              </button>
-            </div>
-          ))}
-          <div style={{ fontSize: '0.78rem', color: 'var(--muted)', fontFamily: 'monospace' }}>
+                <div className="row">
+                  <strong style={{ fontSize: '0.84rem' }}>{b.bot_name}</strong>
+                  <span className={`tag ${b.body_kind === 'HumanClient' ? 'amber' : 'sky'}`}>{b.body_kind}</span>
+                  <span className="subtext mono">{b.mc_version}</span>
+                </div>
+                <button
+                  className="secondary"
+                  onClick={async () => {
+                    await disconnectBot(b.bot_name);
+                    onRefresh();
+                  }}
+                >
+                  Disconnect
+                </button>
+              </div>
+            ))}
+          </div>
+          <div
+            className="mono"
+            style={{
+              fontSize: '0.74rem',
+              color: 'var(--text-secondary)',
+              background: 'var(--bg-elevated)',
+              border: '1px solid var(--border-subtle)',
+              borderRadius: 'var(--radius-sm)',
+              padding: '8px 10px',
+            }}
+          >
             {statusLog}
           </div>
         </div>
       </div>
-    </main>
+    </div>
   );
 };

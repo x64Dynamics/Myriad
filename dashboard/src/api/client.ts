@@ -27,6 +27,14 @@ export interface BotRoleProfile {
   preferred_loadout: string[];
 }
 
+export interface BotPersona {
+  name: string;
+  archetype: string;
+  traits: string[];
+  greeting_style: string;
+  catchphrase_topics: string[];
+}
+
 export interface ConnectedBot {
   bot_id: string;
   bot_name: string;
@@ -44,6 +52,45 @@ export interface ConnectedBot {
   paused: boolean;
   slots: ItemStackDto[];
   active_waypoints: { pos: BlockPos }[];
+  mood?: string;
+  activity?: string;
+  camera_source?: string;
+  persona?: BotPersona | null;
+}
+
+export interface PlayerLiveState {
+  name: string;
+  dimension: string;
+  pos: Vec3d;
+  yaw: number;
+  pitch: number;
+  health: number;
+  food: number;
+  updated_at_ms: number;
+}
+
+export interface WorldEnvState {
+  world_time: number;
+  is_day: boolean;
+  raining: boolean;
+}
+
+export interface AiConfigView {
+  backend: string;
+  base_url: string;
+  model: string;
+  api_key_configured: boolean;
+  autonomy_enabled: boolean;
+  chatter_mode: string;
+  sidecar_connected: boolean;
+}
+
+export interface MapCellSample {
+  x: number;
+  y: number;
+  z: number;
+  block_id: string;
+  traits: number;
 }
 
 export interface ChatFeedEntry {
@@ -188,6 +235,8 @@ export interface PendingApprovalDto {
 
 export interface DashboardSnapshot {
   bots: ConnectedBot[];
+  players?: PlayerLiveState[];
+  world_env?: WorldEnvState;
   contracts: { id: string; title: string; status: string; assigned_bot: string | null }[];
   chat: ChatFeedEntry[];
   zones: ZoneRecord[];
@@ -196,14 +245,25 @@ export interface DashboardSnapshot {
   recipe_count: number;
   loaded_sections: number;
   autonomy_profile: string;
+  ai_config?: AiConfigView;
   lan_worlds?: LanWorldEntry[];
   htn_plans?: HtnPlanDto[];
   pending_approvals?: PendingApprovalDto[];
 }
 
-export function botFrameUrl(botName: string, tick?: number): string {
+export function botFrameUrl(
+  botName: string,
+  tick?: number,
+  focus?: boolean,
+  cameraType?: string,
+): string {
+  const params = new URLSearchParams();
+  if (tick !== undefined) params.set('t', String(tick));
+  if (focus) params.set('focus', '1');
+  if (cameraType) params.set('camera_type', cameraType);
+  const qs = params.toString();
   const base = `/api/bots/${encodeURIComponent(botName)}/frame`;
-  return tick !== undefined ? `${base}?t=${tick}` : base;
+  return qs ? `${base}?${qs}` : base;
 }
 
 export async function fetchStatus(): Promise<DashboardSnapshot> {
@@ -218,6 +278,70 @@ export async function sendCommand(text: string): Promise<unknown> {
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify({ sender: 'DashboardPlayer', text }),
   });
+  return res.json();
+}
+
+export async function focusCamera(
+  botName: string,
+  cameraType = 'FIRST_PERSON',
+): Promise<Record<string, unknown>> {
+  const res = await fetch('/api/camera/focus', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ bot_name: botName, camera_type: cameraType }),
+  });
+  return res.json();
+}
+
+export async function clearCameraFocus(): Promise<Record<string, unknown>> {
+  const res = await fetch('/api/camera/clear', { method: 'POST' });
+  return res.json();
+}
+
+export async function fetchWorldMap(
+  cx?: number,
+  cz?: number,
+  radius = 30,
+  dimension = 'minecraft:overworld',
+): Promise<MapCellSample[]> {
+  const params = new URLSearchParams({ radius: String(radius), dimension });
+  if (cx !== undefined) params.set('cx', String(cx));
+  if (cz !== undefined) params.set('cz', String(cz));
+  const res = await fetch(`/api/world/map?${params.toString()}`);
+  if (!res.ok) return [];
+  return res.json();
+}
+
+export async function fetchAiConfig(): Promise<AiConfigView> {
+  const res = await fetch('/api/ai/config');
+  if (!res.ok) throw new Error(`HTTP ${res.status}`);
+  return res.json();
+}
+
+export async function updateAiConfig(patch: {
+  backend?: string;
+  base_url?: string;
+  model?: string;
+  api_key?: string;
+  autonomy_enabled?: boolean;
+  chatter_mode?: string;
+}): Promise<AiConfigView> {
+  const res = await fetch('/api/ai/config', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(patch),
+  });
+  return res.json();
+}
+
+export async function testAiConnection(): Promise<{
+  ok: boolean;
+  latency_ms: number;
+  provider: string;
+  speaking_bot: string;
+  sample_reply: string;
+}> {
+  const res = await fetch('/api/ai/test', { method: 'POST' });
   return res.json();
 }
 

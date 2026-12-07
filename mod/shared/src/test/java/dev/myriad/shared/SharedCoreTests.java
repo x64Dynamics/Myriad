@@ -7,6 +7,7 @@ import dev.myriad.shared.bootstrap.MyriadRuntime;
 import dev.myriad.shared.motor.EmergencyReflexes;
 import dev.myriad.shared.motor.HumanKinematics;
 import dev.myriad.shared.motor.PacedContainerDriver;
+import dev.myriad.shared.motor.WaypointFollower;
 import dev.myriad.shared.qol.ChestSortPlanner;
 import dev.myriad.shared.qol.MouseTweaksHelper;
 import dev.myriad.shared.spi.MyriadPlatforms;
@@ -250,5 +251,62 @@ public class SharedCoreTests {
         WireMessage.Msg decVf = WireMessage.decodeFrame(WireCodec.frameMessage(vf.opcode(), vf.encodePayload()));
         assertTrue(decVf instanceof WireMessage.VideoFrame);
         assertArrayEquals(jpeg, ((WireMessage.VideoFrame) decVf).frameBytes);
+    }
+
+    @Test
+    public void waypointFollowerTurnsInPlaceBeforeForwardAndConvergesWithoutOrbiting() {
+        final double[] state = new double[] { 0.5, 64.0, 0.5 };
+        final float[] look = new float[] { 0.0f, 0.0f }; // facing +Z initially
+        final float[] lastMove = new float[] { 0.0f, 0.0f, 0.0f }; // fwd, strafe, jump
+
+        MyriadPlatforms.BotBodyPlatform body = new MyriadPlatforms.BotBodyPlatform() {
+            @Override public String getBotId() { return "test-bot"; }
+            @Override public String getBotName() { return "Kyro"; }
+            @Override public WireTypes.Vec3d getPosition() { return new WireTypes.Vec3d(state[0], state[1], state[2]); }
+            @Override public WireTypes.Vec3d getVelocity() { return new WireTypes.Vec3d(0, 0, 0); }
+            @Override public float getYaw() { return look[0]; }
+            @Override public float getPitch() { return look[1]; }
+            @Override public float getHealth() { return 20f; }
+            @Override public int getFoodLevel() { return 20; }
+            @Override public int getSelectedHotbarSlot() { return 0; }
+            @Override public void setLookAngles(float y, float p) { look[0] = y; look[1] = p; }
+            @Override public void moveInput(float f, float s, boolean j, boolean sp, boolean sn) {
+                lastMove[0] = f;
+                lastMove[1] = s;
+                lastMove[2] = j ? 1.0f : 0.0f;
+                double rad = Math.toRadians(look[0]);
+                double speed = sp ? 0.28 : 0.21;
+                state[0] += (-Math.sin(rad) * f - Math.cos(rad) * s) * speed;
+                state[2] += (Math.cos(rad) * f - Math.sin(rad) * s) * speed;
+                if (j) {
+                    state[1] = 65.0;
+                }
+            }
+            @Override public void selectHotbarSlot(int slot) {}
+            @Override public boolean digBlock(WireTypes.BlockPos pos, WireTypes.BlockFace face) { return true; }
+            @Override public boolean placeBlock(WireTypes.BlockPos pos, WireTypes.BlockFace face, String st) { return true; }
+            @Override public boolean interactFace(WireTypes.BlockPos pos, WireTypes.BlockFace face) { return true; }
+            @Override public void sendChat(String message) {}
+        };
+
+        WaypointFollower follower = new WaypointFollower();
+        // Target is directly behind bot (-Z) and 1 block higher (y=65)
+        follower.setPath(Arrays.asList(
+                new WireTypes.WaypointNode(new WireTypes.BlockPos(0, 65, -4), 0, 0f, 0f, null),
+                new WireTypes.WaypointNode(new WireTypes.BlockPos(0, 65, -8), 0, 0f, 0f, null)));
+        WireTypes.KinematicsPolicy policy = WireTypes.KinematicsPolicy.defaults();
+
+        // First tick: waypoint is 180 deg behind bot -> forward MUST be 0 (turn in place, no circling!)
+        follower.tick(body, policy);
+        assertEquals(0.0f, lastMove[0], 0.001f);
+        assertTrue(lastMove[2] > 0.5f, "Should trigger jump when target is 1 block higher");
+
+        // Run up to 120 ticks and verify smooth arrival at final waypoint (0.5, 65.0, -8.5)
+        for (int i = 0; i < 120 && follower.remainingWaypoints() > 0; i++) {
+            follower.tick(body, policy);
+        }
+        assertEquals(0, follower.remainingWaypoints());
+        double dist = Math.sqrt((state[0] - 0.5) * (state[0] - 0.5) + (state[2] + 7.5) * (state[2] + 7.5));
+        assertTrue(dist < 1.2, "Bot should converge cleanly without orbiting, dist=" + dist);
     }
 }

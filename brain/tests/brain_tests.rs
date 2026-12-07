@@ -973,3 +973,383 @@ async fn rare_item_safety_approval_and_inbound_telegram_polling_work() {
     assert_eq!(engine.pending_approvals.get(&aid).unwrap().status, "approved");
 }
 
+#[tokio::test]
+async fn procedural_chat_human_exclusion_action_ack_preservation_and_bright_camera_work() {
+    let engine = BrainEngine::new_in_memory().unwrap();
+    engine.seed_demo_world();
+    let (http_addr, _http_h) = myriad_brain::server::run_http_server(engine.clone(), "127.0.0.1:0", None)
+        .await
+        .unwrap();
+    let base = format!("http://{http_addr}");
+    let http = reqwest::Client::new();
+
+    // 1. Register DevPlayer as HumanClient (MUST NOT win autonomous bot tasks!) + Kyro as FakePlayer
+    let (tx_human, mut rx_human) = mpsc::unbounded_channel();
+    engine.register_bot(
+        "client-devplayer".into(),
+        "DevPlayer".into(),
+        BodyKind::HumanClient,
+        "1.21.1".into(),
+        "fabric".into(),
+        "all_in_one".into(),
+        tx_human,
+    );
+    let (tx_kyro, mut rx_kyro) = mpsc::unbounded_channel();
+    engine.register_bot(
+        "fake-kyro".into(),
+        "Kyro".into(),
+        BodyKind::ServerFakePlayer,
+        "1.21.1".into(),
+        "fabric".into(),
+        "all_in_one".into(),
+        tx_kyro,
+    );
+
+    if let Some(mut p) = engine.bots.get_mut("DevPlayer") {
+        p.pos = Vec3d::new(24.5, 65.0, -14.5);
+    }
+    if let Some(mut k) = engine.bots.get_mut("Kyro") {
+        k.pos = Vec3d::new(0.5, 64.0, 0.5);
+    }
+
+    // Stream HumanClient telemetry -> populates live player_positions!
+    engine.handle_wire_message(
+        "DevPlayer",
+        myriad_wire::WireMessage::BotTelemetry {
+            bot_id: "client-devplayer".into(),
+            dimension: "minecraft:overworld".into(),
+            pos: Vec3d::new(24.5, 65.0, -14.5),
+            vel: Vec3d::new(0.0, 0.0, 0.0),
+            yaw: 0.0,
+            pitch: 0.0,
+            health: 20.0,
+            food: 20,
+            selected_slot: 0,
+            active_task: None,
+        },
+    );
+
+    // 2. Casual conversation MUST NOT emit "Didn't match deterministic command" or fake "lv_circuit"
+    let chat1 = engine
+        .process_command("DevPlayer", "hey kyro how's it going?", None, "minecraft:overworld")
+        .await;
+    assert!(!chat1.replies.is_empty());
+    let r1 = &chat1.replies[0];
+    assert!(r1.contains("[Kyro]"), "Expected Kyro to respond, got: {r1}");
+    assert!(!r1.contains("Didn't match"), "Should not emit robotic error: {r1}");
+    assert!(!r1.contains("lv_circuit"), "Should not fake craft lv_circuit: {r1}");
+
+    let chat2 = engine
+        .process_command("DevPlayer", "hey kyro how's it going?", None, "minecraft:overworld")
+        .await;
+    assert_ne!(chat1.replies[0], chat2.replies[0], "Anti-repetition should vary consecutive replies");
+
+    // 3. Dashboard "come to me" with sender_pos=None MUST use live player_positions (24.5, 65.0, -14.5) and assign Kyro (NOT DevPlayer!)
+    let come = engine
+        .process_command("DevPlayer", "come to me", None, "minecraft:overworld")
+        .await;
+    let neg = come.negotiation.expect("come to me should negotiate");
+    assert_eq!(neg.winner.as_deref(), Some("Kyro"));
+    let contract = engine.contracts.read().last().unwrap().clone();
+    assert!((contract.target_pos.x - 24.5).abs() < 0.2, "Should use live DevPlayer X, got {}", contract.target_pos.x);
+
+    // Verify DevPlayer received ZERO SetWaypointPath commands
+    while let Ok(m) = rx_human.try_recv() {
+        assert!(!matches!(m, myriad_wire::WireMessage::SetWaypointPath { .. }));
+    }
+
+    // 4. Verify ActionAck does NOT prematurely wipe Kyro's active HtnPlan!
+    engine.handle_wire_message(
+        "Kyro",
+        myriad_wire::WireMessage::ActionAck {
+            action_id: 999,
+            success: true,
+            reason: None,
+        },
+    );
+    assert!(
+        engine.bots.get("Kyro").unwrap().active_task.is_some(),
+        "Intermediate ActionAck must NOT clear active task when running HtnPlan owns the bot"
+    );
+
+    // Drain any look/path messages from Kyro
+    while rx_kyro.try_recv().is_ok() {}
+
+    // 5. Camera focus & entity:<name> VideoFrame routing
+    let focus_res: serde_json::Value = http
+        .post(format!("{base}/api/camera/focus"))
+        .json(&serde_json::json!({ "bot_name": "Kyro", "camera_type": "THIRD_PERSON_BACK" }))
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap_or_default();
+    let _ = focus_res;
+    let mut got_focus_cmd = false;
+    while let Ok(m) = rx_human.try_recv() {
+        if let myriad_wire::WireMessage::UniversalCommand { action_kind, payload_json, .. } = m {
+            if action_kind == "camera.focus_entity" {
+                assert!(payload_json.contains("Kyro"));
+                got_focus_cmd = true;
+            }
+        }
+    }
+    assert!(got_focus_cmd, "HumanClient should receive camera.focus_entity command for Kyro");
+
+    // Bright synthetic daylight POV fallback before GPU frame arrives
+    let svg_resp = http.get(format!("{base}/api/bots/Kyro/frame")).send().await.unwrap();
+    assert_eq!(svg_resp.headers().get("x-myriad-camera-source").unwrap(), "voxel_pov");
+    let svg_txt = svg_resp.text().await.unwrap();
+    assert!(svg_txt.contains("#4d94e6") && svg_txt.contains("VOXEL TERRAIN POV"), "Synthetic camera must be bright daylight terrain POV");
+    assert!(svg_txt.contains("DevPlayer"), "Nearby player DevPlayer should appear in synthetic POV FOV");
+
+    // When HumanClient uploads an offscreen entity OpenGL frame tagged "entity:kyro", /api/bots/Kyro/frame returns it as opengl_3d!
+    let kyro_jpeg = vec![0xFFu8, 0xD8, 0xFF, 0xE0, 0x11, 0x22, 0xFF, 0xD9];
+    engine.handle_wire_message(
+        "DevPlayer",
+        myriad_wire::WireMessage::VideoFrame {
+            bot_id: "entity:kyro".into(),
+            width: 640,
+            height: 360,
+            mime: "image/jpeg".into(),
+            timestamp_ms: BrainEngine::now_ms(),
+            frame_bytes: kyro_jpeg.clone(),
+        },
+    );
+    let cam_resp = http.get(format!("{base}/api/bots/Kyro/frame")).send().await.unwrap();
+    assert_eq!(cam_resp.headers().get("x-myriad-camera-source").unwrap(), "opengl_3d");
+    assert_eq!(cam_resp.bytes().await.unwrap().to_vec(), kyro_jpeg);
+
+    // 6. Test /api/world/map and /api/ai/config
+    let map_cells: Vec<serde_json::Value> = http
+        .get(format!("{base}/api/world/map?cx=0&cz=0&radius=8"))
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert!(!map_cells.is_empty(), "/api/world/map should return seeded terrain blocks");
+
+    let updated_ai: serde_json::Value = http
+        .post(format!("{base}/api/ai/config"))
+        .json(&serde_json::json!({ "chatter_mode": "lively", "autonomy_enabled": false }))
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert_eq!(updated_ai["chatter_mode"], "lively");
+    assert_eq!(updated_ai["autonomy_enabled"], false);
+}
+
+#[tokio::test]
+async fn multi_clause_procedural_planning_and_external_openai_compat_routing_work() {
+    let engine = BrainEngine::new_in_memory().unwrap();
+    engine.seed_demo_world();
+    let (tx_kyro, _rx_kyro) = mpsc::unbounded_channel();
+    engine.register_bot(
+        "fake-kyro".into(),
+        "Kyro".into(),
+        BodyKind::ServerFakePlayer,
+        "1.21.1".into(),
+        "fabric".into(),
+        "all_in_one".into(),
+        tx_kyro,
+    );
+
+    // 1. Native offline multi-clause procedural planning ("chop 4 oak logs then craft oak planks and bring them to me")
+    let chain = engine
+        .process_command(
+            "DevPlayer",
+            "kyro chop 4 oak logs then craft oak planks and bring them to me",
+            Some(Vec3d::new(8.5, 64.0, 8.5)),
+            "minecraft:overworld",
+        )
+        .await;
+    assert_eq!(
+        chain.negotiation.as_ref().and_then(|n| n.winner.as_deref()),
+        Some("Kyro")
+    );
+    let plan = engine
+        .htn_plans
+        .iter()
+        .find(|p| p.bot_name == "Kyro" && p.status == "running")
+        .map(|p| p.clone())
+        .expect("Kyro should receive multi-step procedural HTN plan");
+    assert!(
+        plan.steps.len() >= 4,
+        "Expected >= 4 procedural steps (gather, craft, walk, drop, announce), got {:?}",
+        plan.steps.iter().map(|s| &s.label).collect::<Vec<_>>()
+    );
+    assert!(!chain.replies[0].contains("[Kyro] [Kyro]"));
+
+    // Clear Kyro's first plan before testing external OpenAI-compat dispatch
+    engine.stop_bot_tasks(Some("Kyro"));
+
+    // 2. Configure external OpenAI-compat endpoint returning fenced JSON and verify it runs FIRST even on phrases OfflineNlu could match
+    let mock_router = axum::Router::new().route(
+        "/v1/chat/completions",
+        axum::routing::post(|| async {
+            let fenced = "```json\n{\"speaking_bot\":\"Kyro\",\"reply\":\"Sure thing! Grabbing cobblestone and scouting north for you.\",\"intent_type\":\"ProceduralPlan\",\"steps\":[{\"action\":\"gather_block\",\"item\":\"minecraft:cobblestone\",\"qty\":5},{\"action\":\"explore\",\"radius\":16}]}\n```";
+            axum::Json(serde_json::json!({
+                "choices": [{ "message": { "content": fenced } }]
+            }))
+        }),
+    );
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let llm_addr = listener.local_addr().unwrap();
+    tokio::spawn(async move {
+        let _ = axum::serve(listener, mock_router).await;
+    });
+
+    {
+        let mut cfg = engine.community_config.write();
+        cfg.backend = "openai_compat".into();
+        cfg.base_url = format!("http://{llm_addr}");
+        cfg.model = "mock-gpt".into();
+    }
+
+    let llm_resp = engine
+        .process_command(
+            "DevPlayer",
+            "can you explore around after grabbing cobble?",
+            Some(Vec3d::new(8.5, 64.0, 8.5)),
+            "minecraft:overworld",
+        )
+        .await;
+    assert!(
+        llm_resp.replies.iter().any(|r| r.contains("Grabbing cobblestone")),
+        "Expected LLM reply, got: {:?}",
+        llm_resp.replies
+    );
+    assert_eq!(llm_resp.intent.target_bot.as_deref(), Some("Kyro"));
+
+    // Switch back to local_procedural for deterministic offline non-repetition test
+    engine.community_config.write().backend = "local_procedural".into();
+
+    // 3. Consecutive casual prompts never emit repeated lines
+    let r_a = engine
+        .process_command("DevPlayer", "thanks kyro!", None, "minecraft:overworld")
+        .await;
+    let r_b = engine
+        .process_command("DevPlayer", "thanks kyro!", None, "minecraft:overworld")
+        .await;
+    assert_ne!(r_a.replies, r_b.replies);
+}
+
+#[tokio::test]
+async fn specialist_accepts_explicit_move_and_look_at_stays_chat() {
+    let engine = BrainEngine::new_in_memory().unwrap();
+    engine.seed_demo_world();
+    let (tx_kingo, _rx_kingo) = mpsc::unbounded_channel();
+    engine.register_bot(
+        "fake-kingo".into(),
+        "Kingo".into(),
+        BodyKind::ServerFakePlayer,
+        "1.21.1".into(),
+        "fabric".into(),
+        "miner".into(),
+        tx_kingo,
+    );
+    let (tx_kyro, mut rx_kyro) = mpsc::unbounded_channel();
+    engine.register_bot(
+        "fake-kyro".into(),
+        "Kyro".into(),
+        BodyKind::ServerFakePlayer,
+        "1.21.1".into(),
+        "fabric".into(),
+        "all_in_one".into(),
+        tx_kyro,
+    );
+
+    // 1. Miner (strict_specialist=true, Courier=0.15) must accept explicit "kingo go to 20 64 20"
+    let mv = engine
+        .process_command(
+            "DevPlayer",
+            "kingo go to 20 64 20",
+            Some(Vec3d::new(0.0, 64.0, 0.0)),
+            "minecraft:overworld",
+        )
+        .await;
+    assert_eq!(
+        mv.negotiation.as_ref().and_then(|n| n.winner.as_deref()),
+        Some("Kingo"),
+        "Expected Kingo to win his own explicit MoveTo order, got {:?}",
+        mv.negotiation
+    );
+    assert!(
+        engine
+            .htn_plans
+            .iter()
+            .any(|p| p.bot_name == "Kingo" && p.status == "running"),
+        "Kingo should have a running MoveTo HTN plan"
+    );
+
+    // 2. Sidecar / OpenAI-compat reply containing only look_at step must remain ChatConversation (no HTN contract)
+    let mock_router = axum::Router::new().route(
+        "/v1/chat/completions",
+        axum::routing::post(|| async {
+            let body = serde_json::json!({
+                "speaking_bot": "Kyro",
+                "reply": "I see oak trees and mossy cobblestone around camp!",
+                "intent_type": "ChatConversation",
+                "steps": [{"action": "look_at", "target": "DevPlayer"}]
+            });
+            axum::Json(serde_json::json!({
+                "choices": [{ "message": { "content": body.to_string() } }]
+            }))
+        }),
+    );
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let llm_addr = listener.local_addr().unwrap();
+    tokio::spawn(async move {
+        let _ = axum::serve(listener, mock_router).await;
+    });
+    {
+        let mut cfg = engine.community_config.write();
+        cfg.backend = "openai_compat".into();
+        cfg.base_url = format!("http://{llm_addr}");
+        cfg.model = "mock-gpt".into();
+    }
+
+    let chat_resp = engine
+        .process_command(
+            "DevPlayer",
+            "hey kyro, what blocks do you see around you?",
+            Some(Vec3d::new(8.5, 64.0, 8.5)),
+            "minecraft:overworld",
+        )
+        .await;
+    assert!(
+        chat_resp
+            .replies
+            .iter()
+            .any(|r| r.contains("oak trees and mossy cobblestone")),
+        "Expected conversational AI reply, got {:?}",
+        chat_resp.replies
+    );
+    assert!(
+        chat_resp.negotiation.is_none(),
+        "look_at-only reply must not dispatch a Contract/negotiation"
+    );
+    assert!(
+        !engine
+            .htn_plans
+            .iter()
+            .any(|p| p.bot_name == "Kyro" && p.status == "running"),
+        "Kyro must remain idle (no running HTN plan created by look_at)"
+    );
+    // Kyro still receives a direct look_at UniversalCommand without occupying HTN scheduler
+    let mut saw_look = false;
+    while let Ok(msg) = rx_kyro.try_recv() {
+        let s = format!("{msg:?}");
+        if s.contains("bot.look_at") {
+            saw_look = true;
+            break;
+        }
+    }
+    assert!(saw_look, "Expected bot.look_at control command sent to Kyro");
+}

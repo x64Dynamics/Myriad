@@ -1,4 +1,4 @@
-import React, { useRef, useState } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import {
   ChatFeedEntry,
   HtnPlanDto,
@@ -16,11 +16,12 @@ interface Props {
 }
 
 const PRESETS = [
-  'my inventory is full can someone come to me',
-  'sort all chests at base by category',
-  'craft 1 nether star',
-  'compare strategies for iron',
-  'keep 128 lv circuits in stock',
+  'hey kyro how is camp?',
+  'kyro chop 4 oak logs then craft oak planks and bring them to me',
+  'kingo come to me',
+  'kingo follow me',
+  'explore nearby',
+  'sort base chests',
   'status',
 ];
 
@@ -33,6 +34,14 @@ export const BidChatConsole: React.FC<Props> = ({
   const [input, setInput] = useState('');
   const [listening, setListening] = useState(false);
   const recorderRef = useRef<MediaRecorder | null>(null);
+  const feedRef = useRef<HTMLDivElement | null>(null);
+
+  useEffect(() => {
+    const el = feedRef.current;
+    if (el) {
+      el.scrollTop = el.scrollHeight;
+    }
+  }, [chat.length]);
 
   const submit = async (text: string) => {
     const trimmed = text.trim();
@@ -48,14 +57,12 @@ export const BidChatConsole: React.FC<Props> = ({
   };
 
   const handleVoicePush = async () => {
-    // 1. Toggle off active MediaRecorder if currently recording
     if (recorderRef.current && recorderRef.current.state === 'recording') {
       recorderRef.current.stop();
       setListening(false);
       return;
     }
 
-    // 2. Prefer MediaRecorder -> Brain /api/voice/transcribe when mic hardware exists
     if (navigator.mediaDevices?.getUserMedia && typeof MediaRecorder !== 'undefined') {
       try {
         const stream = await navigator.mediaDevices.getUserMedia({ audio: true });
@@ -73,21 +80,22 @@ export const BidChatConsole: React.FC<Props> = ({
             const stt = await transcribeVoiceBlob(blob);
             if (stt.transcript) await submit(stt.transcript);
           } catch {
-            // fallback to preset prompt on offline node
+            // offline safe
           }
           setListening(false);
         };
         recorder.start();
         return;
       } catch {
-        // Fall through to Web Speech API
+        // Fall through
       }
     }
 
-    const SpeechRec = (window as unknown as Record<string, unknown>).webkitSpeechRecognition ||
+    const SpeechRec =
+      (window as unknown as Record<string, unknown>).webkitSpeechRecognition ||
       (window as unknown as Record<string, unknown>).SpeechRecognition;
     if (!SpeechRec) {
-      setInput('my inventory is full can someone come to me');
+      setInput('hey kyro come here');
       return;
     }
     // eslint-disable-next-line @typescript-eslint/no-explicit-any
@@ -98,7 +106,7 @@ export const BidChatConsole: React.FC<Props> = ({
     rec.onresult = (ev: any) => {
       const transcript = ev.results?.[0]?.[0]?.transcript ?? '';
       setListening(false);
-      if (transcript) submit(transcript);
+      if (transcript) void submit(transcript);
     };
     rec.onerror = () => setListening(false);
     rec.start();
@@ -108,37 +116,29 @@ export const BidChatConsole: React.FC<Props> = ({
 
   return (
     <div className="card">
-      <div className="row" style={{ justifyContent: 'space-between' }}>
-        <h2>Team Chat, Safety Gates &amp; HTN Execution</h2>
-        <span className="pill online">Offline NLU &lt;5ms</span>
+      <div className="card-header">
+        <div>
+          <h2>Community Chat &amp; Procedural Tasks</h2>
+          <div className="subtext">Natural conversation or multi-step procedural objectives</div>
+        </div>
+        <span className="tag emerald">Procedural AI + HTN</span>
       </div>
 
       {openApprovals.length > 0 && (
-        <div style={{ display: 'flex', flexDirection: 'column', gap: 6 }}>
+        <div className="stack-col" style={{ gap: 8 }}>
           {openApprovals.map((ap) => (
-            <div
-              key={ap.approval_id}
-              style={{
-                padding: '9px 11px',
-                borderRadius: 8,
-                background: 'rgba(251, 191, 36, 0.1)',
-                border: '1px solid rgba(251, 191, 36, 0.45)',
-                display: 'flex',
-                alignItems: 'center',
-                justifyContent: 'space-between',
-                gap: 8,
-                flexWrap: 'wrap',
-              }}
-            >
-              <div style={{ fontSize: '0.82rem' }}>
-                <strong style={{ color: 'var(--amber)' }}>Safety Approval #{ap.approval_id}:</strong>{' '}
+            <div key={ap.approval_id} className="approval-banner">
+              <div style={{ fontSize: '0.83rem' }}>
+                <strong style={{ color: 'var(--accent-amber)' }}>
+                  Safety Approval #{ap.approval_id}:
+                </strong>{' '}
                 {ap.action_summary} ({ap.qty}x <code>{ap.item_id}</code>)
               </div>
               <div className="row">
-                <button className="primary" style={{ padding: '4px 10px', fontSize: '0.78rem' }} onClick={() => handleApproval(ap.approval_id, true)}>
+                <button className="primary" onClick={() => void handleApproval(ap.approval_id, true)}>
                   Approve
                 </button>
-                <button className="secondary" style={{ padding: '4px 10px', fontSize: '0.78rem', color: 'var(--red)' }} onClick={() => handleApproval(ap.approval_id, false)}>
+                <button className="danger" onClick={() => void handleApproval(ap.approval_id, false)}>
                   Deny
                 </button>
               </div>
@@ -148,34 +148,27 @@ export const BidChatConsole: React.FC<Props> = ({
       )}
 
       {htnPlans.length > 0 && (
-        <div style={{ display: 'flex', flexDirection: 'column', gap: 6 }}>
+        <div className="stack-col" style={{ gap: 8 }}>
           {htnPlans.slice(0, 3).map((plan) => (
-            <div
-              key={plan.plan_id}
-              style={{
-                padding: '8px 10px',
-                borderRadius: 8,
-                background: 'var(--panel-2)',
-                border: '1px solid var(--border)',
-                fontSize: '0.8rem',
-              }}
-            >
-              <div className="row" style={{ justifyContent: 'space-between', marginBottom: 4 }}>
-                <strong>
+            <div key={plan.plan_id} className="htn-card">
+              <div className="row" style={{ justifyContent: 'space-between' }}>
+                <strong style={{ fontSize: '0.83rem' }}>
                   HTN [{plan.bot_name}]: {plan.title}
                 </strong>
-                <span className={`pill ${plan.status === 'running' ? 'accent' : 'online'}`}>
-                  {plan.detour_injected ? 'Detoured • ' : ''}
+                <span className={`tag ${plan.status === 'running' ? 'sky' : 'emerald'}`}>
+                  {plan.detour_injected ? 'Detoured · ' : ''}
                   {Math.min(plan.current_step + 1, plan.steps.length)}/{plan.steps.length} ({plan.status})
                 </span>
               </div>
-              <div className="row" style={{ gap: 4 }}>
+              <div className="row" style={{ gap: 5 }}>
                 {plan.steps.map((st, idx) => (
                   <span
                     key={idx}
-                    className={`pill ${st.status === 'Completed' ? 'online' : st.status === 'Running' ? 'accent' : ''}`}
-                    style={{ fontSize: '0.7rem', padding: '2px 7px' }}
+                    className={`tag ${
+                      st.status === 'Completed' ? 'emerald' : st.status === 'Running' ? 'sky' : ''
+                    }`}
                   >
+                    {st.status === 'Completed' ? '✓ ' : st.status === 'Running' ? '● ' : '○ '}
                     {st.label}
                   </span>
                 ))}
@@ -185,23 +178,29 @@ export const BidChatConsole: React.FC<Props> = ({
         </div>
       )}
 
-      <div className="row">
+      <div className="row" style={{ gap: 6 }}>
         {PRESETS.map((p) => (
-          <button className="secondary" key={p} onClick={() => submit(p)} style={{ fontSize: '0.76rem' }}>
+          <button className="chip" key={p} onClick={() => void submit(p)}>
             {p}
           </button>
         ))}
       </div>
 
-      <div className="chat-feed">
+      <div className="chat-feed" ref={feedRef}>
         {chat.length === 0 ? (
-          <div style={{ color: 'var(--muted)', fontSize: '0.85rem' }}>
-            Send a natural-language instruction below to watch Contract Net bidding &amp; HTN stages in real time.
+          <div className="subtext">
+            Say hello, ask where someone is, or request multi-step tasks like gathering, crafting, following, or coordinates.
           </div>
         ) : (
           chat.map((c) => (
-            <div className={`chat-item ${c.kind}`} key={c.id}>
-              <strong>{c.sender}:</strong> {c.text}
+            <div className={`chat-msg ${c.kind}`} key={c.id}>
+              <div className="chat-meta">
+                <strong style={{ color: 'var(--text-primary)' }}>{c.sender}</strong>
+                <span className={`tag ${c.kind === 'player' ? 'sky' : c.kind === 'alert' ? 'amber' : 'emerald'}`}>
+                  {c.kind}
+                </span>
+              </div>
+              <div>{c.text}</div>
             </div>
           ))
         )}
@@ -211,17 +210,17 @@ export const BidChatConsole: React.FC<Props> = ({
         className="row"
         onSubmit={(e) => {
           e.preventDefault();
-          submit(input);
+          void submit(input);
         }}
       >
         <input
           style={{ flex: 1 }}
-          placeholder="Command bots naturally (e.g. 'my inventory is full can someone come to me')..."
+          placeholder="Message bots naturally (e.g. 'kyro chop 4 oak logs then craft planks')..."
           value={input}
           onChange={(e) => setInput(e.target.value)}
         />
-        <button type="button" className="secondary" onClick={handleVoicePush}>
-          {listening ? 'Stop Mic...' : 'Voice Mic'}
+        <button type="button" className="secondary" onClick={() => void handleVoicePush()}>
+          {listening ? 'Stop Mic' : 'Voice'}
         </button>
         <button type="submit" className="primary">
           Send

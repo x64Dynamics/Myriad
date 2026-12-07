@@ -10,6 +10,7 @@ import dev.myriad.shared.wire.WireTypes;
 import io.netty.channel.embedded.EmbeddedChannel;
 import net.minecraft.core.BlockPos;
 import net.minecraft.core.Direction;
+import net.minecraft.core.component.DataComponents;
 import net.minecraft.core.registries.BuiltInRegistries;
 import net.minecraft.network.Connection;
 import net.minecraft.network.DisconnectionDetails;
@@ -21,6 +22,8 @@ import net.minecraft.network.protocol.Packet;
 import net.minecraft.network.protocol.PacketFlow;
 import net.minecraft.network.protocol.common.ClientboundKeepAlivePacket;
 import net.minecraft.network.protocol.common.ServerboundKeepAlivePacket;
+import net.minecraft.network.protocol.game.ClientboundRotateHeadPacket;
+import net.minecraft.network.protocol.game.ClientboundTeleportEntityPacket;
 import net.minecraft.resources.ResourceLocation;
 import net.minecraft.server.MinecraftServer;
 import net.minecraft.server.level.ClientInformation;
@@ -34,18 +37,26 @@ import net.minecraft.world.entity.Entity;
 import net.minecraft.world.entity.EquipmentSlot;
 import net.minecraft.world.entity.MoverType;
 import net.minecraft.world.entity.item.ItemEntity;
+import net.minecraft.world.entity.monster.Monster;
+import net.minecraft.world.food.FoodProperties;
 import net.minecraft.world.inventory.AbstractContainerMenu;
 import net.minecraft.world.inventory.ClickType;
 import net.minecraft.world.inventory.Slot;
 import net.minecraft.world.item.Item;
 import net.minecraft.world.item.ItemStack;
 import net.minecraft.world.item.Items;
+import net.minecraft.world.item.crafting.Ingredient;
+import net.minecraft.world.item.crafting.Recipe;
+import net.minecraft.world.item.crafting.RecipeHolder;
+import net.minecraft.world.item.crafting.RecipeType;
 import net.minecraft.world.level.GameType;
 import net.minecraft.world.level.block.Blocks;
 import net.minecraft.world.level.block.ChestBlock;
 import net.minecraft.world.level.block.CropBlock;
 import net.minecraft.world.level.block.DoorBlock;
 import net.minecraft.world.level.block.state.BlockState;
+import net.minecraft.world.level.levelgen.Heightmap;
+import net.minecraft.world.phys.AABB;
 import net.minecraft.world.phys.BlockHitResult;
 import net.minecraft.world.phys.Vec3;
 
@@ -64,7 +75,8 @@ import java.util.UUID;
 
 /**
  * Real ServerPlayer-backed FakePlayer body with full inventory, chunk streaming,
- * physics movement, container interaction, and direct BrainSocketClient wire control.
+ * persistent vertical/step-up physics, crafting, combat, container interaction, and
+ * direct BrainSocketClient wire control.
  */
 public final class MyriadFakeServerPlayer extends ServerPlayer implements MyriadPlatforms.BotBodyPlatform {
     public static final class DummyClientConnection extends Connection {
@@ -148,6 +160,15 @@ public final class MyriadFakeServerPlayer extends ServerPlayer implements Myriad
     private long tickCounter = 0L;
     private int lastChunkX = Integer.MIN_VALUE;
     private int lastChunkZ = Integer.MIN_VALUE;
+    private double lastStreamX = Double.NaN;
+    private double lastStreamZ = Double.NaN;
+
+    private double velY = 0.0;
+    private int jumpCooldownTicks = 0;
+    private int sneakUntilTick = 0;
+    private float lastBroadcastYaw = 0f;
+    private double lastBroadcastX = Double.NaN;
+    private double lastBroadcastZ = Double.NaN;
 
     private float manualForward = 0f;
     private float manualStrafe = 0f;
@@ -155,7 +176,6 @@ public final class MyriadFakeServerPlayer extends ServerPlayer implements Myriad
     private boolean manualSprint = false;
     private boolean manualSneak = false;
     private long manualUntilMs = 0L;
-    private double verticalVelocity = 0.0;
     private volatile boolean pendingDespawn = false;
 
     private MyriadFakeServerPlayer(
@@ -194,7 +214,8 @@ public final class MyriadFakeServerPlayer extends ServerPlayer implements Myriad
                 server, level, profile, botId, botName, rolePreset, brainHost, brainPort);
 
         server.getPlayerList().placeNewPlayer(conn, bot, CommonListenerCookie.createInitial(profile, false));
-        bot.teleportTo(level, x, y, z, yaw, pitch);
+        Vec3 safePos = findSafeSpawnPos(level, x, y, z, botName);
+        bot.teleportTo(level, safePos.x, safePos.y, safePos.z, yaw, 0f);
         bot.setYHeadRot(yaw);
         bot.gameMode.changeGameModeForPlayer(GameType.SURVIVAL);
 
@@ -227,11 +248,72 @@ public final class MyriadFakeServerPlayer extends ServerPlayer implements Myriad
         }
 
         bot.connectToBrain();
-        bot.streamNearbyChunks(1);
+        bot.streamNearbyChunks(2);
         bot.sendInventorySnapshot();
         bot.sendUniversalState(0L, "session", bot.buildSessionMap());
         bot.sendTelemetry();
         return bot;
+    }
+
+    private static Vec3 findSafeSpawnPos(ServerLevel level, double prefX, double prefY, double prefZ, String botName) {
+        int ox = Math.floorMod(botName.hashCode(), 5) - 2;
+        int oz = Math.floorMod(botName.hashCode() * 31 + botName.length(), 5) - 2;
+        int baseX = (int) Math.floor(prefX) + ox;
+        int baseZ = (int) Math.floor(prefZ) + oz;
+        int refY = (int) Math.round(prefY);
+
+        Vec3 bestPos = null;
+        double bestScore = -Double.MAX_VALUE;
+
+        for (int r = 0; r <= 6; r++) {
+            for (int dx = -r; dx <= r; dx++) {
+                for (int dz = -r; dz <= r; dz++) {
+                    if (Math.max(Math.abs(dx), Math.abs(dz)) != r) continue;
+                    int bx = baseX + dx;
+                    int bz = baseZ + dz;
+                    int heightY = level.getHeight(Heightmap.Types.MOTION_BLOCKING_NO_LEAVES, bx, bz);
+
+                    for (int cand = 0; cand <= 13; cand++) {
+                        int y = (cand == 0) ? heightY : (refY + 6 - (cand - 1));
+                        if (!isSafeStandSpot(level, bx, y, bz)) continue;
+                        double d2 = (bx + 0.5 - prefX) * (bx + 0.5 - prefX)
+                                + (y - prefY) * (y - prefY) * 1.5
+                                + (bz + 0.5 - prefZ) * (bz + 0.5 - prefZ);
+                        double score = (level.canSeeSky(new BlockPos(bx, y + 1, bz)) ? 1000.0 : 0.0) - d2;
+                        if (score > bestScore) {
+                            bestScore = score;
+                            bestPos = new Vec3(bx + 0.5, y, bz + 0.5);
+                        }
+                    }
+                }
+            }
+            if (bestPos != null && bestScore > 900.0) {
+                break;
+            }
+        }
+        return bestPos != null ? bestPos : new Vec3(prefX, prefY, prefZ);
+    }
+
+    private static boolean isSafeStandSpot(ServerLevel level, int bx, int y, int bz) {
+        if (y <= level.getMinBuildHeight() + 1 || y >= level.getMaxBuildHeight() - 3) {
+            return false;
+        }
+        BlockPos gPos = new BlockPos(bx, y - 1, bz);
+        BlockState ground = level.getBlockState(gPos);
+        if (ground.getCollisionShape(level, gPos).isEmpty()
+                || !ground.getFluidState().isEmpty()
+                || ground.is(Blocks.MAGMA_BLOCK)
+                || ground.is(Blocks.CACTUS)) {
+            return false;
+        }
+        for (int dy = 0; dy <= 2; dy++) {
+            BlockPos bPos = new BlockPos(bx, y + dy, bz);
+            BlockState bs = level.getBlockState(bPos);
+            if (!bs.getCollisionShape(level, bPos).isEmpty() || !bs.getFluidState().isEmpty()) {
+                return false;
+            }
+        }
+        return true;
     }
 
     private void connectToBrain() {
@@ -254,10 +336,21 @@ public final class MyriadFakeServerPlayer extends ServerPlayer implements Myriad
             return false;
         }
         tickCounter++;
+        if (jumpCooldownTicks > 0) jumpCooldownTicks--;
         super.doTick();
 
+        if (sneakUntilTick > 0 && tickCounter >= sneakUntilTick) {
+            setShiftKeyDown(false);
+            sneakUntilTick = 0;
+        }
+
+        // Auto-eat food if hungry or hurt
+        if (tickCounter % 40 == 0 && (getFoodData().getFoodLevel() < 16 || getHealth() < 15.0f)) {
+            eatBestFoodIfNeeded();
+        }
+
         // Pick up nearby item drops naturally
-        List<ItemEntity> drops = serverLevel().getEntitiesOfClass(ItemEntity.class, getBoundingBox().inflate(1.8));
+        List<ItemEntity> drops = serverLevel().getEntitiesOfClass(ItemEntity.class, getBoundingBox().inflate(2.2));
         for (ItemEntity itemEnt : drops) {
             if (!itemEnt.isRemoved() && !itemEnt.hasPickUpDelay()) {
                 itemEnt.playerTouch(this);
@@ -266,7 +359,7 @@ public final class MyriadFakeServerPlayer extends ServerPlayer implements Myriad
 
         drainBrainMessages();
 
-        // Execute manual controls OR path follower
+        // Execute manual controls, path follower, or stationary gravity physics
         long now = System.currentTimeMillis();
         if (manualUntilMs > now) {
             setSprinting(manualSprint);
@@ -274,19 +367,35 @@ public final class MyriadFakeServerPlayer extends ServerPlayer implements Myriad
             moveInput(manualForward, manualStrafe, manualJump, manualSprint, manualSneak);
         } else if (follower.remainingWaypoints() > 0) {
             follower.tick(this, policy);
-        } else if (!onGround() && !isInWater()) {
-            verticalVelocity = Math.max(-3.92, (verticalVelocity - 0.08) * 0.98);
-            move(MoverType.SELF, new Vec3(0.0, verticalVelocity, 0.0));
         } else {
-            verticalVelocity = 0.0;
+            if (activeTask != null && activeTask.startsWith("Navigating")) {
+                activeTask = null;
+            }
+            moveInput(0f, 0f, false, false, tickCounter < sneakUntilTick);
+        }
+
+        // Sync smooth transform & head yaw to nearby client cameras
+        boolean movedSignificantly = Double.isNaN(lastBroadcastX)
+                || Math.abs(getX() - lastBroadcastX) > 0.08
+                || Math.abs(getZ() - lastBroadcastZ) > 0.08
+                || Math.abs(getYRot() - lastBroadcastYaw) > 2.5f;
+        if (movedSignificantly && tickCounter % 2 == 0) {
+            lastBroadcastX = getX();
+            lastBroadcastZ = getZ();
+            lastBroadcastYaw = getYRot();
+            broadcastEntityTransform();
         }
 
         int cx = Math.floorDiv((int) Math.floor(getX()), 16);
         int cz = Math.floorDiv((int) Math.floor(getZ()), 16);
-        if (cx != lastChunkX || cz != lastChunkZ) {
+        boolean movedFar = Double.isNaN(lastStreamX)
+                || Math.hypot(getX() - lastStreamX, getZ() - lastStreamZ) >= 12.0;
+        if (cx != lastChunkX || cz != lastChunkZ || movedFar) {
             lastChunkX = cx;
             lastChunkZ = cz;
-            streamNearbyChunks(1);
+            lastStreamX = getX();
+            lastStreamZ = getZ();
+            streamNearbyChunks(2);
         }
 
         if (tickCounter % 5 == 0) {
@@ -297,6 +406,15 @@ public final class MyriadFakeServerPlayer extends ServerPlayer implements Myriad
             sendUniversalState(0L, "session", buildSessionMap());
         }
         return !pendingDespawn;
+    }
+
+    private void broadcastEntityTransform() {
+        try {
+            serverLevel().getChunkSource().broadcast(this, new ClientboundTeleportEntityPacket(this));
+            byte headRot = (byte) Math.floor(getYHeadRot() * 256.0f / 360.0f);
+            serverLevel().getChunkSource().broadcast(this, new ClientboundRotateHeadPacket(this, headRot));
+        } catch (Throwable ignored) {
+        }
     }
 
     private void drainBrainMessages() {
@@ -310,11 +428,11 @@ public final class MyriadFakeServerPlayer extends ServerPlayer implements Myriad
             } else if (msg instanceof WireMessage.SendChatOut) {
                 String text = ((WireMessage.SendChatOut) msg).message;
                 server.getPlayerList().broadcastSystemMessage(
-                        Component.literal("Â§b<" + botName + ">Â§r " + text.replaceFirst("^\\[[^]]+\\]\\s*", "")), false);
+                        Component.literal(MyriadFabricMod.formatBotChatLine(text)), false);
             } else if (msg instanceof WireMessage.SetWaypointPath) {
                 List<WireTypes.WaypointNode> nodes = ((WireMessage.SetWaypointPath) msg).nodes;
                 follower.setPath(nodes);
-                activeTask = "Navigating (" + nodes.size() + " nodes)";
+                activeTask = nodes.isEmpty() ? null : ("Navigating (" + nodes.size() + " nodes)");
             } else if (msg instanceof WireMessage.MotorCommand) {
                 handleMotorCommand((WireMessage.MotorCommand) msg);
             } else if (msg instanceof WireMessage.ContainerClickBatch) {
@@ -493,6 +611,21 @@ public final class MyriadFakeServerPlayer extends ServerPlayer implements Myriad
                 pendingDespawn = true;
                 res.put("ok", true);
                 res.put("disconnected", true);
+            } else if ("bot.gather_nearest".equals(kind)) {
+                res = handleGatherNearest(payload);
+            } else if ("bot.craft".equals(kind)) {
+                res = handleProceduralCraft(payload);
+            } else if ("bot.drop_to_player".equals(kind)) {
+                res = handleDropToPlayer(payload);
+            } else if ("bot.attack_nearest_hostile".equals(kind)) {
+                res = handleAttackNearestHostile(payload);
+            } else if ("bot.look_at".equals(kind)) {
+                res = handleLookAtTarget(payload);
+            } else if ("bot.eat".equals(kind)) {
+                boolean ate = eatBestFoodIfNeeded();
+                res.put("ok", ate);
+                res.put("food", getFoodData().getFoodLevel());
+                res.put("health", getHealth());
             } else {
                 res.put("ok", false);
                 res.put("error", "Unsupported FakePlayer action: " + kind);
@@ -503,6 +636,329 @@ public final class MyriadFakeServerPlayer extends ServerPlayer implements Myriad
         }
 
         sendUniversalState(cmd.actionId, stateKind, res);
+    }
+
+    private Map<String, Object> handleGatherNearest(Map<String, Object> payload) {
+        String query = MiniJson.getString(payload, "query", "log").toLowerCase(Locale.ROOT);
+        int radius = Math.max(4, Math.min(32, MiniJson.getInt(payload, "radius", 24)));
+        boolean mineIfInReach = MiniJson.getBoolean(payload, "mineIfInReach", false);
+        ServerLevel level = serverLevel();
+        int bx = (int) Math.floor(getX());
+        int by = (int) Math.floor(getY());
+        int bz = (int) Math.floor(getZ());
+
+        boolean isSpecificLogQuery = query.endsWith("_log") && !query.equals("_log");
+        BlockPos best = null;
+        String bestId = "";
+        double bestDistSq = Double.MAX_VALUE;
+        BlockPos fallbackLog = null;
+        String fallbackLogId = "";
+        double fallbackLogDistSq = Double.MAX_VALUE;
+        BlockPos.MutableBlockPos m = new BlockPos.MutableBlockPos();
+        for (int dy = -6; dy <= 10; dy++) {
+            for (int dx = -radius; dx <= radius; dx++) {
+                for (int dz = -radius; dz <= radius; dz++) {
+                    m.set(bx + dx, by + dy, bz + dz);
+                    BlockState st = level.getBlockState(m);
+                    if (st.isAir() || st.getDestroySpeed(level, m) < 0f) continue;
+                    String id = BuiltInRegistries.BLOCK.getKey(st.getBlock()).toString().toLowerCase(Locale.ROOT);
+                    if (blockMatchesQuery(id, query)) {
+                        double d2 = dx * dx + dy * dy + dz * dz;
+                        if (d2 < bestDistSq) {
+                            bestDistSq = d2;
+                            best = m.immutable();
+                            bestId = id;
+                        }
+                    } else if (isSpecificLogQuery && (id.contains("_log") || id.contains("_stem"))) {
+                        double d2 = dx * dx + dy * dy + dz * dz;
+                        if (d2 < fallbackLogDistSq) {
+                            fallbackLogDistSq = d2;
+                            fallbackLog = m.immutable();
+                            fallbackLogId = id;
+                        }
+                    }
+                }
+            }
+        }
+        if (best == null && fallbackLog != null) {
+            best = fallbackLog;
+            bestId = fallbackLogId;
+            bestDistSq = fallbackLogDistSq;
+        }
+
+        Map<String, Object> out = new LinkedHashMap<>();
+        if (best == null) {
+            out.put("ok", false);
+            out.put("found", false);
+            out.put("query", query);
+            return out;
+        }
+        out.put("ok", true);
+        out.put("found", true);
+        out.put("x", best.getX());
+        out.put("y", best.getY());
+        out.put("z", best.getZ());
+        out.put("block_id", bestId);
+        out.put("distance", Math.sqrt(bestDistSq));
+        if (mineIfInReach && bestDistSq <= 25.0) {
+            lookAtPoint(best.getX() + 0.5, best.getY() + 0.5, best.getZ() + 0.5);
+            swing(InteractionHand.MAIN_HAND, true);
+            boolean broken = gameMode.destroyBlock(best);
+            out.put("mined", broken);
+            sendInventorySnapshot();
+        }
+        return out;
+    }
+
+    private static boolean blockMatchesQuery(String blockId, String query) {
+        String q = query.replace("minecraft:", "").toLowerCase(Locale.ROOT).trim();
+        if (q.equals("wood") || q.equals("log") || q.equals("logs") || q.equals("tree") || q.equals("trees")) {
+            return blockId.contains("_log") || blockId.contains("_stem") || blockId.contains("wood");
+        }
+        if (q.equals("iron") || q.equals("iron_ingot") || q.equals("raw_iron")) {
+            return blockId.contains("iron_ore");
+        }
+        if (q.equals("coal") || q.equals("fuel")) {
+            return blockId.contains("coal_ore");
+        }
+        if (q.equals("diamond") || q.equals("diamonds")) {
+            return blockId.contains("diamond_ore");
+        }
+        if (q.equals("gold") || q.equals("gold_ingot")) {
+            return blockId.contains("gold_ore");
+        }
+        if (q.equals("copper")) {
+            return blockId.contains("copper_ore");
+        }
+        if (q.equals("cobble") || q.equals("cobblestone") || q.equals("stone")) {
+            return blockId.equals("minecraft:stone") || blockId.equals("minecraft:cobblestone") || blockId.equals("minecraft:deepslate");
+        }
+        if (q.equals("sand")) return blockId.contains("sand") && !blockId.contains("sandstone");
+        if (q.equals("dirt")) return blockId.equals("minecraft:dirt") || blockId.equals("minecraft:grass_block");
+        return blockId.contains(q);
+    }
+
+    private Map<String, Object> handleProceduralCraft(Map<String, Object> payload) {
+        String wantedRaw = MiniJson.getString(payload, "item", "").toLowerCase(Locale.ROOT);
+        int targetQty = Math.max(1, Math.min(64, MiniJson.getInt(payload, "qty", 1)));
+        int crafted = 0;
+
+        for (int attempt = 0; attempt < 3 && crafted < targetQty; attempt++) {
+            for (RecipeHolder<?> holder : server.getRecipeManager().getRecipes()) {
+                Recipe<?> recipe = holder.value();
+                if (recipe.getType() != RecipeType.CRAFTING) continue;
+                ItemStack resStack = recipe.getResultItem(server.registryAccess());
+                if (resStack.isEmpty()) continue;
+                String resId = BuiltInRegistries.ITEM.getKey(resStack.getItem()).toString().toLowerCase(Locale.ROOT);
+                if (!resId.equals(wantedRaw) && !resId.endsWith(":" + wantedRaw.replace("minecraft:", "")) && !resId.contains(wantedRaw.replace("minecraft:", ""))) {
+                    continue;
+                }
+                while (crafted < targetQty && tryConsumeIngredientsAndCraft(recipe, resStack)) {
+                    crafted += resStack.getCount();
+                }
+                if (crafted >= targetQty) break;
+            }
+            // If missing planks or sticks for a torch/tool craft, pre-craft intermediates from logs/planks
+            if (crafted == 0) {
+                tryCraftIntermediate("planks");
+                tryCraftIntermediate("stick");
+            }
+        }
+
+        swing(InteractionHand.MAIN_HAND, true);
+        sendInventorySnapshot();
+        Map<String, Object> out = new LinkedHashMap<>();
+        out.put("ok", crafted > 0);
+        out.put("crafted", crafted);
+        out.put("item", wantedRaw);
+        return out;
+    }
+
+    private void tryCraftIntermediate(String substr) {
+        for (RecipeHolder<?> holder : server.getRecipeManager().getRecipes()) {
+            Recipe<?> r = holder.value();
+            if (r.getType() != RecipeType.CRAFTING) continue;
+            ItemStack st = r.getResultItem(server.registryAccess());
+            String id = BuiltInRegistries.ITEM.getKey(st.getItem()).toString();
+            if (id.contains(substr)) {
+                if (tryConsumeIngredientsAndCraft(r, st)) {
+                    return;
+                }
+            }
+        }
+    }
+
+    private boolean tryConsumeIngredientsAndCraft(Recipe<?> recipe, ItemStack templateOutput) {
+        List<Ingredient> ings = recipe.getIngredients();
+        if (ings.isEmpty()) return false;
+        // Build dry-run slot consumption counts
+        int[] takeFromSlot = new int[getInventory().getContainerSize()];
+        for (Ingredient ing : ings) {
+            if (ing.isEmpty()) continue;
+            boolean matched = false;
+            for (int i = 0; i < getInventory().getContainerSize(); i++) {
+                ItemStack invStack = getInventory().getItem(i);
+                if (!invStack.isEmpty() && invStack.getCount() > takeFromSlot[i] && ing.test(invStack)) {
+                    takeFromSlot[i]++;
+                    matched = true;
+                    break;
+                }
+            }
+            if (!matched) {
+                return false;
+            }
+        }
+        for (int i = 0; i < takeFromSlot.length; i++) {
+            if (takeFromSlot[i] > 0) {
+                getInventory().removeItem(i, takeFromSlot[i]);
+            }
+        }
+        ItemStack out = templateOutput.copy();
+        if (!getInventory().add(out)) {
+            drop(out, false, true);
+        }
+        return true;
+    }
+
+    private Map<String, Object> handleDropToPlayer(Map<String, Object> payload) {
+        String playerName = MiniJson.getString(payload, "player", "");
+        String filter = MiniJson.getString(payload, "item", "").toLowerCase(Locale.ROOT).replace("minecraft:", "");
+        int maxQty = MiniJson.getInt(payload, "qty", 64);
+
+        ServerPlayer targetPlayer = findOnlineHumanPlayer(playerName);
+        if (targetPlayer != null) {
+            lookAtPoint(targetPlayer.getX(), targetPlayer.getEyeY(), targetPlayer.getZ());
+        }
+
+        int dropped = 0;
+        for (int i = 0; i < getInventory().getContainerSize() && dropped < maxQty; i++) {
+            ItemStack st = getInventory().getItem(i);
+            if (st.isEmpty()) continue;
+            String id = BuiltInRegistries.ITEM.getKey(st.getItem()).toString().toLowerCase(Locale.ROOT);
+            if (!filter.isEmpty() && !id.contains(filter)) continue;
+            // Don't toss bot's primary tools/armor/food unless explicitly asked
+            if (filter.isEmpty() && (i == 0 || id.contains("pickaxe") || id.contains("sword") || id.contains("axe") || id.contains("cooked_beef"))) {
+                continue;
+            }
+            int take = Math.min(st.getCount(), maxQty - dropped);
+            ItemStack toss = getInventory().removeItem(i, take);
+            if (!toss.isEmpty()) {
+                drop(toss, false, true);
+                dropped += toss.getCount();
+            }
+        }
+        swing(InteractionHand.MAIN_HAND, true);
+        sendInventorySnapshot();
+        Map<String, Object> out = new LinkedHashMap<>();
+        out.put("ok", dropped > 0);
+        out.put("dropped", dropped);
+        return out;
+    }
+
+    private Map<String, Object> handleAttackNearestHostile(Map<String, Object> payload) {
+        double radius = Math.max(3.0, Math.min(20.0, MiniJson.getDouble(payload, "radius", 10.0)));
+        AABB box = getBoundingBox().inflate(radius);
+        List<Monster> mobs = serverLevel().getEntitiesOfClass(Monster.class, box);
+        Monster nearest = null;
+        double bestDistSq = Double.MAX_VALUE;
+        for (Monster m : mobs) {
+            if (!m.isAlive()) continue;
+            double d2 = distanceToSqr(m);
+            if (d2 < bestDistSq) {
+                bestDistSq = d2;
+                nearest = m;
+            }
+        }
+        Map<String, Object> out = new LinkedHashMap<>();
+        if (nearest == null) {
+            out.put("ok", true);
+            out.put("hostile_found", false);
+            return out;
+        }
+        lookAtPoint(nearest.getX(), nearest.getEyeY(), nearest.getZ());
+        out.put("ok", true);
+        out.put("hostile_found", true);
+        out.put("mob_type", BuiltInRegistries.ENTITY_TYPE.getKey(nearest.getType()).toString());
+        out.put("x", nearest.getX());
+        out.put("y", nearest.getY());
+        out.put("z", nearest.getZ());
+        out.put("distance", Math.sqrt(bestDistSq));
+        if (bestDistSq <= 16.0) {
+            swing(InteractionHand.MAIN_HAND, true);
+            attack(nearest);
+            out.put("attacked", true);
+        }
+        return out;
+    }
+
+    private Map<String, Object> handleLookAtTarget(Map<String, Object> payload) {
+        String playerName = MiniJson.getString(payload, "player", "");
+        boolean wave = MiniJson.getBoolean(payload, "greet", false);
+        double tx;
+        double ty;
+        double tz;
+        ServerPlayer sp = findOnlineHumanPlayer(playerName);
+        if (sp != null && !payload.containsKey("x")) {
+            tx = sp.getX();
+            ty = sp.getEyeY();
+            tz = sp.getZ();
+        } else {
+            tx = MiniJson.getDouble(payload, "x", getX());
+            ty = MiniJson.getDouble(payload, "y", getEyeY());
+            tz = MiniJson.getDouble(payload, "z", getZ());
+        }
+        lookAtPoint(tx, ty, tz);
+        if (wave) {
+            setShiftKeyDown(true);
+            sneakUntilTick = (int) (tickCounter + 6);
+            swing(InteractionHand.MAIN_HAND, true);
+        }
+        broadcastEntityTransform();
+        Map<String, Object> out = new LinkedHashMap<>();
+        out.put("ok", true);
+        out.put("yaw", getYRot());
+        out.put("pitch", getXRot());
+        return out;
+    }
+
+    private ServerPlayer findOnlineHumanPlayer(String preferredName) {
+        for (ServerPlayer sp : server.getPlayerList().getPlayers()) {
+            if (sp instanceof MyriadFakeServerPlayer) continue;
+            if (preferredName == null || preferredName.isEmpty() || sp.getName().getString().equalsIgnoreCase(preferredName)) {
+                return sp;
+            }
+        }
+        for (ServerPlayer sp : server.getPlayerList().getPlayers()) {
+            if (!(sp instanceof MyriadFakeServerPlayer)) return sp;
+        }
+        return null;
+    }
+
+    private void lookAtPoint(double tx, double ty, double tz) {
+        double dx = tx - getX();
+        double dy = ty - getEyeY();
+        double dz = tz - getZ();
+        double horiz = Math.sqrt(dx * dx + dz * dz);
+        float yaw = (float) (Math.toDegrees(Math.atan2(dz, dx)) - 90.0);
+        float pitch = (float) (-Math.toDegrees(Math.atan2(dy, Math.max(1e-4, horiz))));
+        setLookAngles(yaw, pitch);
+    }
+
+    private boolean eatBestFoodIfNeeded() {
+        if (getFoodData().getFoodLevel() >= 18 && getHealth() >= 18.0f) return false;
+        for (int i = 0; i < getInventory().getContainerSize(); i++) {
+            ItemStack st = getInventory().getItem(i);
+            if (st.isEmpty()) continue;
+            FoodProperties food = st.get(DataComponents.FOOD);
+            if (food != null) {
+                getFoodData().eat(food);
+                st.shrink(1);
+                swing(InteractionHand.MAIN_HAND, true);
+                heal(2.0f);
+                return true;
+            }
+        }
+        return false;
     }
 
     private BlockPos resolveTargetBlock(Map<String, Object> payload) {
@@ -624,10 +1080,12 @@ public final class MyriadFakeServerPlayer extends ServerPlayer implements Myriad
         int baseCx = Math.floorDiv((int) Math.floor(getX()), 16);
         int baseCy = Math.floorDiv((int) Math.floor(getY()), 16);
         int baseCz = Math.floorDiv((int) Math.floor(getZ()), 16);
+        int minCy = Math.max(level.getMinSection(), baseCy - 1);
+        int maxCy = Math.min(level.getMaxSection() - 1, baseCy + 2);
 
         for (int dcx = -radiusChunks; dcx <= radiusChunks; dcx++) {
             for (int dcz = -radiusChunks; dcz <= radiusChunks; dcz++) {
-                for (int cy = Math.max(-4, baseCy - 1); cy <= baseCy + 1; cy++) {
+                for (int cy = minCy; cy <= maxCy; cy++) {
                     int cx = baseCx + dcx;
                     int cz = baseCz + dcz;
                     List<WireTypes.PaletteEntry> palette = new ArrayList<>();
@@ -757,22 +1215,60 @@ public final class MyriadFakeServerPlayer extends ServerPlayer implements Myriad
         double fwdZ = Math.cos(rad);
         double rightX = -fwdZ;
         double rightZ = fwdX;
-        double speed = sneak ? 0.11 : (sprint ? 0.28 : 0.21);
+        double speed = sneak ? 0.095 : (sprint ? 0.28 : 0.215);
 
         double dx = (fwdX * forward + rightX * strafe) * speed;
         double dz = (fwdZ * forward + rightZ * strafe) * speed;
-        if (onGround()) {
-            verticalVelocity = jump ? 0.42 : 0.0;
-        } else if (isInWater()) {
-            verticalVelocity = jump ? 0.14 : -0.04;
-        } else {
-            verticalVelocity = Math.max(-3.92, (verticalVelocity - 0.08) * 0.98);
+
+        // Auto-jump a 1-block obstacle straight ahead if walking forward & blocked
+        boolean triggerJump = jump;
+        if (forward > 0.2f && onGround() && jumpCooldownTicks == 0) {
+            BlockPos aheadFeet = BlockPos.containing(getX() + fwdX * 0.75, getY() + 0.1, getZ() + fwdZ * 0.75);
+            BlockPos aheadHead = aheadFeet.above();
+            BlockPos aheadAbove = aheadHead.above();
+            ServerLevel lvl = serverLevel();
+            if (!lvl.getBlockState(aheadFeet).getCollisionShape(lvl, aheadFeet).isEmpty()
+                    && lvl.getBlockState(aheadHead).getCollisionShape(lvl, aheadHead).isEmpty()
+                    && lvl.getBlockState(aheadAbove).getCollisionShape(lvl, aheadAbove).isEmpty()) {
+                triggerJump = true;
+            }
         }
 
-        move(MoverType.SELF, new Vec3(dx, verticalVelocity, dz));
-        if (onGround() && verticalVelocity < 0.0) {
-            verticalVelocity = 0.0;
+        if (isInWater()) {
+            velY = triggerJump ? 0.14 : Math.max(-0.04, velY * 0.8 + 0.015);
+        } else if (onGround()) {
+            if (triggerJump && jumpCooldownTicks == 0) {
+                velY = 0.42;
+                jumpCooldownTicks = 6;
+            } else {
+                velY = -0.04;
+            }
+        } else {
+            velY = (velY - 0.08) * 0.98;
+            if (velY < -3.0) velY = -3.0;
         }
+
+        double prevX = getX();
+        double prevZ = getZ();
+        setSprinting(sprint && forward > 0.2f && !sneak);
+        setShiftKeyDown(sneak);
+        setDeltaMovement(dx, velY, dz);
+        hasImpulse = true;
+        move(MoverType.SELF, new Vec3(dx, velY, dz));
+
+        if (onGround() && velY < 0.0) {
+            velY = 0.0;
+        } else if (verticalCollision && velY > 0.0) {
+            velY = 0.0;
+        }
+
+        // If still blocked horizontally while on ground, perform an extra hop check on next tick
+        double actualHoriz = Math.hypot(getX() - prevX, getZ() - prevZ);
+        if (horizontalCollision && actualHoriz < 0.03 && onGround() && jumpCooldownTicks == 0 && (Math.abs(forward) > 0.2f || Math.abs(strafe) > 0.2f)) {
+            velY = 0.42;
+            jumpCooldownTicks = 8;
+        }
+
         serverLevel().getChunkSource().move(this);
     }
 
@@ -783,7 +1279,17 @@ public final class MyriadFakeServerPlayer extends ServerPlayer implements Myriad
 
     @Override
     public boolean digBlock(WireTypes.BlockPos pos, WireTypes.BlockFace face) {
-        return gameMode.destroyBlock(new BlockPos(pos.x, pos.y, pos.z));
+        BlockPos bp = new BlockPos(pos.x, pos.y, pos.z);
+        if (distanceToSqr(bp.getX() + 0.5, bp.getY() + 0.5, bp.getZ() + 0.5) > 25.0) {
+            return false;
+        }
+        lookAtPoint(bp.getX() + 0.5, bp.getY() + 0.5, bp.getZ() + 0.5);
+        swing(InteractionHand.MAIN_HAND, true);
+        boolean ok = gameMode.destroyBlock(bp);
+        if (ok) {
+            sendInventorySnapshot();
+        }
+        return ok;
     }
 
     @Override
@@ -806,6 +1312,8 @@ public final class MyriadFakeServerPlayer extends ServerPlayer implements Myriad
     @Override
     public boolean interactFace(WireTypes.BlockPos pos, WireTypes.BlockFace face) {
         BlockPos bp = new BlockPos(pos.x, pos.y, pos.z);
+        lookAtPoint(bp.getX() + 0.5, bp.getY() + 0.5, bp.getZ() + 0.5);
+        swing(InteractionHand.MAIN_HAND, true);
         Direction dir = toDirection(face);
         BlockHitResult hit = new BlockHitResult(Vec3.atCenterOf(bp), dir, bp, false);
         InteractionResult r = gameMode.useItemOn(this, serverLevel(), getMainHandItem(), InteractionHand.MAIN_HAND, hit);
@@ -814,6 +1322,7 @@ public final class MyriadFakeServerPlayer extends ServerPlayer implements Myriad
 
     @Override
     public void sendChat(String message) {
-        server.getPlayerList().broadcastSystemMessage(Component.literal("<" + botName + "> " + message), false);
+        server.getPlayerList().broadcastSystemMessage(
+                Component.literal(MyriadFabricMod.formatBotChatLine(message)), false);
     }
 }

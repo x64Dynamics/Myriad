@@ -74,13 +74,13 @@ public final class MyriadFabricMod implements ModInitializer {
                                             String name = StringArgumentType.getString(ctx, "name");
                                             boolean ok = despawnFakeBot(name);
                                             broadcast(ctx.getSource().getServer(),
-                                                    ok ? "Â§6[Myriad]Â§r Despawned " + name : "Â§c[Myriad]Â§r Unknown bot: " + name);
+                                                    ok ? "\u00A76[Myriad]\u00A7r Despawned " + name : "\u00A7c[Myriad]\u00A7r Unknown bot: " + name);
                                             return ok ? 1 : 0;
                                         })))
                         .then(Commands.literal("list")
                                 .executes(ctx -> {
                                     broadcast(ctx.getSource().getServer(),
-                                            "Â§6[Myriad]Â§r Active FakePlayers: " + String.join(", ", ACTIVE_BOTS.keySet()));
+                                            "\u00A76[Myriad]\u00A7r Active FakePlayers: " + String.join(", ", ACTIVE_BOTS.keySet()));
                                     return 1;
                                 }))
                         .then(Commands.argument("prompt", StringArgumentType.greedyString())
@@ -88,24 +88,27 @@ public final class MyriadFabricMod implements ModInitializer {
                                     ServerPlayer player = ctx.getSource().getPlayer();
                                     String prompt = StringArgumentType.getString(ctx, "prompt");
                                     if (player != null) {
-                                        handlePlayerPrompt(ctx.getSource().getServer(), player, prompt);
+                                        handlePlayerPrompt(ctx.getSource().getServer(), player, prompt, true);
                                     }
                                     return 1;
                                 }))));
 
         ServerMessageEvents.CHAT_MESSAGE.register((message, sender, params) -> {
-            if (!(sender instanceof MyriadFakeServerPlayer)) {
-                handlePlayerPrompt(sender.server, sender, message.decoratedContent().getString());
+            if (sender instanceof MyriadFakeServerPlayer) {
+                return;
             }
+            handlePlayerPrompt(sender.server, sender, message.decoratedContent().getString(), false);
         });
     }
 
     private static String coordinatorBotId = "fabric-coord";
+    private long serverTickCount = 0L;
 
     private void onServerStarted(MinecraftServer server) {
         activeServer = server;
         ACTIVE_BOTS.clear();
         recipesUploaded = false;
+        serverTickCount = 0L;
 
         String defaultCoordId = server.isDedicatedServer() ? "fabric-coord" : "fabric-local-coord";
         coordinatorBotId = System.getProperty("myriad.coordId", defaultCoordId);
@@ -117,7 +120,7 @@ public final class MyriadFabricMod implements ModInitializer {
             coordinatorSocket = new BrainSocketClient(host, port);
             coordinatorSocket.connect(new WireMessage.Hello(
                     coordinatorBotId, coordName, WireTypes.BodyKind.SERVER_PLUGIN,
-                    "1.21.1", "fabric", "coordinator", Arrays.asList("recipes", "spawn_fake_player")));
+                    "1.21.1", "fabric", "coordinator", Arrays.asList("recipes", "spawn_fake_player", "players_stream", "chat_relay")));
             LOGGER.info("Myriad server coordinator ({}) connected to Brain at {}:{}", coordName, host, port);
         } catch (IOException e) {
             LOGGER.warn("Myriad server coordinator could not reach Brain at {}:{} ({})", host, port, e.getMessage());
@@ -137,6 +140,7 @@ public final class MyriadFabricMod implements ModInitializer {
     }
 
     private void onServerTick(MinecraftServer server) {
+        serverTickCount++;
         if (!recipesUploaded && coordinatorSocket != null && coordinatorSocket.isConnected()) {
             recipesUploaded = true;
             uploadRecipesSample(server);
@@ -147,9 +151,14 @@ public final class MyriadFabricMod implements ModInitializer {
             if (m instanceof WireMessage.UniversalCommand) {
                 handleCoordinatorCommand(server, (WireMessage.UniversalCommand) m);
             } else if (m instanceof WireMessage.SendChatOut) {
-                String text = ((WireMessage.SendChatOut) m).message.replaceFirst("^\\[[^]]+\\]\\s*", "");
-                broadcast(server, "Â§6[Myriad]Â§r " + text);
+                String text = ((WireMessage.SendChatOut) m).message;
+                if (text != null && !text.trim().isEmpty()) {
+                    broadcast(server, formatBotChatLine(text));
+                }
             }
+        }
+        if (serverTickCount % 20L == 0L && coordinatorSocket != null && coordinatorSocket.isConnected()) {
+            streamLivePlayersState(server);
         }
         Iterator<Map.Entry<String, MyriadFakeServerPlayer>> it = ACTIVE_BOTS.entrySet().iterator();
         while (it.hasNext()) {
@@ -159,6 +168,50 @@ public final class MyriadFabricMod implements ModInitializer {
                 it.remove();
                 bot.cleanupDespawn();
             }
+        }
+    }
+
+    static String formatBotChatLine(String raw) {
+        if (raw.startsWith("[")) {
+            int close = raw.indexOf(']');
+            if (close > 1) {
+                String speaker = raw.substring(1, close);
+                String body = raw.substring(close + 1).trim();
+                if ("Myriad".equalsIgnoreCase(speaker) || "Safety Gate".equalsIgnoreCase(speaker)) {
+                    return "\u00A76[" + speaker + "]\u00A7r " + body;
+                }
+                return "\u00A7b<" + speaker + ">\u00A7r " + body;
+            }
+        }
+        return "\u00A7b[Myriad]\u00A7r " + raw;
+    }
+
+    private void streamLivePlayersState(MinecraftServer server) {
+        List<Map<String, Object>> playersList = new ArrayList<>();
+        ServerLevel overworld = server.overworld();
+        for (ServerPlayer sp : server.getPlayerList().getPlayers()) {
+            if (sp instanceof MyriadFakeServerPlayer) continue;
+            Map<String, Object> pm = new LinkedHashMap<>();
+            pm.put("name", sp.getName().getString());
+            pm.put("dimension", sp.serverLevel().dimension().location().toString());
+            pm.put("x", sp.getX());
+            pm.put("y", sp.getY());
+            pm.put("z", sp.getZ());
+            pm.put("yaw", sp.getYRot());
+            pm.put("pitch", sp.getXRot());
+            pm.put("health", sp.getHealth());
+            pm.put("food", sp.getFoodData().getFoodLevel());
+            playersList.add(pm);
+        }
+        Map<String, Object> out = new LinkedHashMap<>();
+        out.put("players", playersList);
+        out.put("world_time", overworld.getDayTime());
+        out.put("is_day", overworld.isDay());
+        out.put("raining", overworld.isRaining());
+        try {
+            coordinatorSocket.send(new WireMessage.UniversalState(
+                    coordinatorBotId, 0L, "players", MiniJson.stringify(out)));
+        } catch (IOException ignored) {
         }
     }
 
@@ -218,7 +271,7 @@ public final class MyriadFabricMod implements ModInitializer {
             yaw = 0f;
         }
         MyriadFakeServerPlayer spawned = spawnFakeBot(server, level, name, role, x, y, z, yaw, 0f);
-        broadcast(server, "Â§6[Myriad]Â§r Spawned FakePlayer Â§b" + spawned.getBotName() + "Â§r [" + role + "]");
+        broadcast(server, "\u00A76[Myriad]\u00A7r Spawned FakePlayer \u00A7b" + spawned.getBotName() + "\u00A7r [" + role + "]");
         return 1;
     }
 
@@ -264,10 +317,9 @@ public final class MyriadFabricMod implements ModInitializer {
         return activeServer;
     }
 
-    private void handlePlayerPrompt(MinecraftServer server, ServerPlayer player, String prompt) {
-        for (MyriadFakeServerPlayer bot : ACTIVE_BOTS.values()) {
-            bot.forwardChatToBrain(player, prompt);
-            return;
+    private void handlePlayerPrompt(MinecraftServer server, ServerPlayer player, String prompt, boolean echoToChat) {
+        if (echoToChat) {
+            broadcast(server, "\u00A7e<" + player.getName().getString() + ">\u00A7r " + prompt);
         }
         if (coordinatorSocket != null && coordinatorSocket.isConnected()) {
             try {
@@ -277,8 +329,13 @@ public final class MyriadFabricMod implements ModInitializer {
                         false,
                         new WireTypes.Vec3d(player.getX(), player.getY(), player.getZ()),
                         player.serverLevel().dimension().location().toString()));
+                return;
             } catch (IOException ignored) {
             }
+        }
+        for (MyriadFakeServerPlayer bot : ACTIVE_BOTS.values()) {
+            bot.forwardChatToBrain(player, prompt);
+            return;
         }
     }
 

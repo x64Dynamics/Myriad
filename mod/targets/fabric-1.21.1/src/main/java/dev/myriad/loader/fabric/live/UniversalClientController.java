@@ -232,6 +232,30 @@ public final class UniversalClientController {
                 return new DispatchOutcome("action_result", out);
             } else if ("modpack.inspect".equals(actionKind)) {
                 return new DispatchOutcome("modpack", ModpackReflectionBridge.inspectEnvironment(mc));
+            } else if ("camera.focus_entity".equals(actionKind)) {
+                String entityName = MiniJson.getString(p, "entityName", "");
+                String targetBotId = MiniJson.getString(p, "botId", "");
+                String camStr = MiniJson.getString(p, "cameraType", "FIRST_PERSON").toUpperCase(Locale.ROOT);
+                CameraType ct;
+                try {
+                    ct = CameraType.valueOf(camStr);
+                } catch (IllegalArgumentException ignored) {
+                    ct = CameraType.FIRST_PERSON;
+                }
+                streamer.focusEntity(entityName, targetBotId, ct);
+                List<String> visiblePlayers = streamer.listVisibleEntityNames(mc);
+                boolean inRange = visiblePlayers.stream().anyMatch(n -> n.equalsIgnoreCase(entityName));
+                Map<String, Object> out = new LinkedHashMap<>();
+                out.put("ok", true);
+                out.put("focusedEntity", entityName);
+                out.put("inRenderDistance", inRange);
+                out.put("visiblePlayers", visiblePlayers);
+                return new DispatchOutcome("action_result", out);
+            } else if ("camera.clear_focus".equals(actionKind)) {
+                streamer.clearFocus();
+                Map<String, Object> out = new LinkedHashMap<>();
+                out.put("ok", true);
+                return new DispatchOutcome("action_result", out);
             }
             Map<String, Object> unknown = new LinkedHashMap<>();
             unknown.put("ok", false);

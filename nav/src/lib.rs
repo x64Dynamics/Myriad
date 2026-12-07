@@ -12,6 +12,6 @@ pub use goals::{
 };
 pub use movements::{generate_neighbors, MovementEdge};
 pub use world_cache::{
-    BlockProfile, BotReservation, ChunkSection, ElevatorColumn, PortalLink, ProtectedZone,
-    SectionKey, VoxelWorldCache, WaystoneNode,
+    BlockProfile, BotReservation, ChunkSection, ElevatorColumn, MapCellSample, PortalLink,
+    ProtectedZone, SectionKey, VoxelWorldCache, WaystoneNode,
 };

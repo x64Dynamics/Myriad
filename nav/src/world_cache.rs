@@ -521,4 +521,112 @@ impl VoxelWorldCache {
         }
         cells
     }
+
+    pub fn sample_surface_grid(
+        &self,
+        dim: &str,
+        center_x: i32,
+        center_z: i32,
+        ref_y: i32,
+        radius: i32,
+    ) -> Vec<MapCellSample> {
+        let mut cells = Vec::new();
+        let max_y = ref_y + 24;
+        let min_y = (ref_y - 24).max(-64);
+        for x in (center_x - radius)..=(center_x + radius) {
+            for z in (center_z - radius)..=(center_z + radius) {
+                for y in (min_y..=max_y).rev() {
+                    if let Some(prof) = self.get_block(dim, BlockPos::new(x, y, z)) {
+                        if (prof.traits & block_traits::AIR) == 0 && !prof.block_id.ends_with(":air") {
+                            cells.push(MapCellSample {
+                                x,
+                                y,
+                                z,
+                                block_id: prof.block_id,
+                                traits: prof.traits,
+                            });
+                            break;
+                        }
+                    }
+                }
+            }
+        }
+        cells
+    }
+
+    pub fn find_nearest_block_matching(
+        &self,
+        dim: &str,
+        origin: BlockPos,
+        query: &str,
+        radius_xz: i32,
+        radius_y: i32,
+    ) -> Option<(BlockPos, String)> {
+        let mut best: Option<(i64, BlockPos, String)> = None;
+        for dy in -radius_y..=radius_y {
+            let y = origin.y + dy;
+            for dx in -radius_xz..=radius_xz {
+                for dz in -radius_xz..=radius_xz {
+                    let pos = BlockPos::new(origin.x + dx, y, origin.z + dz);
+                    if let Some(prof) = self.get_block(dim, pos) {
+                        if (prof.traits & block_traits::AIR) != 0 || prof.is_unbreakable() {
+                            continue;
+                        }
+                        if block_id_matches_query(&prof.block_id, prof.traits, query) {
+                            let d2 = (dx as i64) * (dx as i64) + (dy as i64) * (dy as i64) + (dz as i64) * (dz as i64);
+                            if best.as_ref().map(|(bd, _, _)| d2 < *bd).unwrap_or(true) {
+                                best = Some((d2, pos, prof.block_id));
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        best.map(|(_, p, id)| (p, id))
+    }
+
+    pub fn summarize_surroundings(&self, dim: &str, origin: BlockPos, radius: i32) -> Vec<(String, usize)> {
+        let mut counts: HashMap<String, usize> = HashMap::new();
+        for dy in -3..=5 {
+            for dx in -radius..=radius {
+                for dz in -radius..=radius {
+                    if let Some(prof) = self.get_block(dim, BlockPos::new(origin.x + dx, origin.y + dy, origin.z + dz)) {
+                        if (prof.traits & block_traits::AIR) != 0 || prof.block_id == "minecraft:bedrock" {
+                            continue;
+                        }
+                        *counts.entry(prof.block_id).or_insert(0) += 1;
+                    }
+                }
+            }
+        }
+        let mut list: Vec<(String, usize)> = counts.into_iter().collect();
+        list.sort_by(|a, b| b.1.cmp(&a.1).then_with(|| a.0.cmp(&b.0)));
+        list.truncate(12);
+        list
+    }
+}
+
+pub fn block_id_matches_query(block_id: &str, traits: u32, query: &str) -> bool {
+    let bid = block_id.to_ascii_lowercase();
+    let q = query
+        .trim()
+        .trim_start_matches("minecraft:")
+        .to_ascii_lowercase();
+    match q.as_str() {
+        "wood" | "log" | "logs" | "tree" | "trees" => {
+            bid.contains("_log") || bid.contains("_stem") || bid.ends_with("_wood")
+        }
+        "iron" | "iron_ingot" | "raw_iron" | "iron_ore" => bid.contains("iron_ore"),
+        "coal" | "coal_ore" | "fuel" => bid.contains("coal_ore"),
+        "diamond" | "diamonds" | "diamond_ore" => bid.contains("diamond_ore"),
+        "gold" | "gold_ingot" | "gold_ore" => bid.contains("gold_ore"),
+        "copper" | "copper_ore" => bid.contains("copper_ore"),
+        "stone" | "cobble" | "cobblestone" => {
+            bid == "minecraft:stone" || bid == "minecraft:cobblestone" || bid == "minecraft:deepslate"
+        }
+        "chest" | "container" | "storage" => (traits & block_traits::CONTAINER) != 0 || bid.contains("chest") || bid.contains("barrel"),
+        "sand" => bid.contains("sand") && !bid.contains("sandstone"),
+        "dirt" => bid == "minecraft:dirt" || bid == "minecraft:grass_block",
+        _ => bid.contains(&q),
+    }
 }

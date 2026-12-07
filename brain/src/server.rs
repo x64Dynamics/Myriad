@@ -1,3 +1,4 @@
+use crate::community::AiConfigPublicView;
 use crate::domains::redstone::{plan_blueprint_build, Blueprint3D};
 use crate::engine::{BrainEngine, CommandResponse, DashboardSnapshot, UniversalBotStateSnapshot};
 use crate::memory::{StockRuleRecord, ZoneRecord};
@@ -30,7 +31,10 @@ use tokio::sync::mpsc;
 use tower_http::cors::CorsLayer;
 use tower_http::services::ServeDir;
 
-pub async fn run_wire_server(engine: Arc<BrainEngine>, bind_addr: &str) -> Result<(SocketAddr, tokio::task::JoinHandle<()>)> {
+pub async fn run_wire_server(
+    engine: Arc<BrainEngine>,
+    bind_addr: &str,
+) -> Result<(SocketAddr, tokio::task::JoinHandle<()>)> {
     let listener = TcpListener::bind(bind_addr).await?;
     let local_addr = listener.local_addr()?;
     let eng = Arc::clone(&engine);
@@ -198,6 +202,37 @@ pub struct InboundIntegrationRequest {
     pub dispatch: Option<bool>,
 }
 
+#[derive(Debug, Deserialize)]
+pub struct CameraFocusRequest {
+    pub bot_name: String,
+    pub camera_type: Option<String>,
+}
+
+#[derive(Debug, Deserialize)]
+pub struct FrameQuery {
+    pub focus: Option<u8>,
+    pub camera_type: Option<String>,
+}
+
+#[derive(Debug, Deserialize)]
+pub struct WorldMapQuery {
+    pub cx: Option<i32>,
+    pub cz: Option<i32>,
+    pub ref_y: Option<i32>,
+    pub radius: Option<i32>,
+    pub dimension: Option<String>,
+}
+
+#[derive(Debug, Deserialize)]
+pub struct AiConfigUpdateRequest {
+    pub backend: Option<String>,
+    pub base_url: Option<String>,
+    pub model: Option<String>,
+    pub api_key: Option<String>,
+    pub autonomy_enabled: Option<bool>,
+    pub chatter_mode: Option<String>,
+}
+
 pub fn build_http_router(engine: Arc<BrainEngine>, dashboard_dist: Option<PathBuf>) -> Router {
     let api = Router::new()
         .route("/api/status", get(get_status))
@@ -205,6 +240,11 @@ pub fn build_http_router(engine: Arc<BrainEngine>, dashboard_dist: Option<PathBu
         .route("/api/approvals/{id}/resolve", post(post_resolve_approval))
         .route("/api/voice/transcribe", post(post_voice_transcribe))
         .route("/api/integrations/inbound", post(post_inbound_integration))
+        .route("/api/camera/focus", post(post_camera_focus))
+        .route("/api/camera/clear", post(post_camera_clear))
+        .route("/api/world/map", get(get_world_map))
+        .route("/api/ai/config", get(get_ai_config).post(post_ai_config))
+        .route("/api/ai/test", post(post_ai_test))
         .route("/api/bots/spawn-protocol", post(post_spawn_protocol_bot))
         .route("/api/bots/{name}/role", post(post_bot_role))
         .route("/api/bots/{name}/control", post(post_bot_control))
@@ -258,7 +298,134 @@ async fn post_command(
 ) -> Json<CommandResponse> {
     let sender = req.sender.unwrap_or_else(|| "Player".to_string());
     let dim = req.dimension.unwrap_or_else(|| "minecraft:overworld".to_string());
-    Json(engine.process_command(&sender, &req.text, req.sender_pos, &dim).await)
+    Json(
+        engine
+            .process_command(&sender, &req.text, req.sender_pos, &dim)
+            .await,
+    )
+}
+
+async fn post_camera_focus(
+    State(engine): State<Arc<BrainEngine>>,
+    Json(req): Json<CameraFocusRequest>,
+) -> Json<serde_json::Value> {
+    let cam_type = req.camera_type.unwrap_or_else(|| "FIRST_PERSON".to_string());
+    Json(engine.focus_camera_on(&req.bot_name, &cam_type).await)
+}
+
+async fn post_camera_clear(State(engine): State<Arc<BrainEngine>>) -> Json<serde_json::Value> {
+    Json(engine.clear_camera_focus().await)
+}
+
+async fn get_world_map(
+    State(engine): State<Arc<BrainEngine>>,
+    Query(q): Query<WorldMapQuery>,
+) -> Json<Vec<myriad_nav::MapCellSample>> {
+    let dim = q.dimension.unwrap_or_else(|| "minecraft:overworld".into());
+    let radius = q.radius.unwrap_or(32).clamp(8, 64);
+    let (cx, cz, ref_y) = if q.cx.is_some() && q.cz.is_some() {
+        (q.cx.unwrap_or(0), q.cz.unwrap_or(0), q.ref_y.unwrap_or(68))
+    } else if let Some(pl) = engine.player_positions.iter().find(|p| p.dimension == dim) {
+        (
+            pl.pos.x.floor() as i32,
+            pl.pos.z.floor() as i32,
+            pl.pos.y.floor() as i32,
+        )
+    } else if let Some(b) = engine.bots.iter().find(|b| b.dimension == dim) {
+        (
+            b.pos.x.floor() as i32,
+            b.pos.z.floor() as i32,
+            b.pos.y.floor() as i32,
+        )
+    } else {
+        (0, 0, 68)
+    };
+    Json(engine.world.sample_surface_grid(&dim, cx, cz, ref_y, radius))
+}
+
+async fn get_ai_config(State(engine): State<Arc<BrainEngine>>) -> Json<AiConfigPublicView> {
+    Json(engine.public_ai_config())
+}
+
+async fn post_ai_config(
+    State(engine): State<Arc<BrainEngine>>,
+    Json(req): Json<AiConfigUpdateRequest>,
+) -> Json<AiConfigPublicView> {
+    {
+        let mut cfg = engine.community_config.write();
+        if let Some(ref b) = req.backend {
+            cfg.backend = b.trim().to_ascii_lowercase();
+        }
+        if let Some(ref u) = req.base_url {
+            cfg.base_url = u.trim().trim_end_matches('/').to_string();
+        }
+        if let Some(ref m) = req.model {
+            cfg.model = m.trim().to_string();
+        }
+        if let Some(ref k) = req.api_key {
+            cfg.api_key = k.trim().to_string();
+        }
+        if let Some(auto) = req.autonomy_enabled {
+            cfg.autonomy_enabled = auto;
+        }
+        if let Some(ref c) = req.chatter_mode {
+            cfg.chatter_mode = c.trim().to_ascii_lowercase();
+        }
+    }
+
+    let cfg_snapshot = engine.community_config.read().clone();
+    let sidecar = engine.llm_sidecar.read().clone();
+    if let Some(client) = sidecar {
+        let _ = client
+            .sync_config(
+                &cfg_snapshot.backend,
+                &cfg_snapshot.base_url,
+                &cfg_snapshot.model,
+                req.api_key.as_deref(),
+                &cfg_snapshot.chatter_mode,
+                cfg_snapshot.autonomy_enabled,
+            )
+            .await;
+    }
+
+    let _ = engine.events_tx.send("ai_config".to_string());
+    Json(engine.public_ai_config())
+}
+
+async fn post_ai_test(State(engine): State<Arc<BrainEngine>>) -> Json<serde_json::Value> {
+    let t0 = std::time::Instant::now();
+    let cfg = engine.community_config.read().clone();
+    let has_sidecar = engine.llm_sidecar.read().is_some();
+    let resp = engine
+        .query_procedural_ai("DashboardPlayer", "hey team, quick status check!", None)
+        .await;
+    let ms = t0.elapsed().as_millis() as u64;
+    match resp {
+        Some(r) => Json(serde_json::json!({
+            "ok": true,
+            "latency_ms": ms,
+            "provider": r.provider_used,
+            "speaking_bot": r.speaking_bot,
+            "sample_reply": r.reply,
+        })),
+        None if (cfg.backend == "ollama" || cfg.backend == "openai_compat") && !has_sidecar => Json(serde_json::json!({
+            "ok": false,
+            "latency_ms": ms,
+            "provider": format!("{}:{}", cfg.backend, cfg.model),
+            "speaking_bot": "Myriad",
+            "sample_reply": format!(
+                "Could not reach {} model '{}' at {} — check server/key or switch to local_procedural.",
+                cfg.backend, cfg.model, cfg.base_url
+            ),
+        })),
+        None => Json(serde_json::json!({
+            "ok": true,
+            "latency_ms": ms,
+            "provider": "built_in_rust_procedural",
+            "speaking_bot": "Kyro",
+            "sample_reply": "Offline procedural planner active and ready.",
+        })),
+    }
 }
 
 async fn post_bot_role(
@@ -327,21 +494,48 @@ async fn get_bot_state(
 async fn get_bot_frame(
     State(engine): State<Arc<BrainEngine>>,
     Path(name): Path<String>,
+    Query(fq): Query<FrameQuery>,
 ) -> Response {
     let canonical = engine.resolve_bot_name(&name).unwrap_or(name);
+    if fq.focus == Some(1) {
+        let cam_type = fq.camera_type.unwrap_or_else(|| "FIRST_PERSON".to_string());
+        let eng_clone = Arc::clone(&engine);
+        let canon_clone = canonical.clone();
+        tokio::spawn(async move {
+            let _ = eng_clone.focus_camera_on(&canon_clone, &cam_type).await;
+        });
+    }
+
+    let now = BrainEngine::now_ms();
     if let Some(frame) = engine.video_frames.get(&canonical) {
-        return Response::builder()
-            .status(StatusCode::OK)
-            .header(header::CONTENT_TYPE, frame.mime.as_str())
-            .header(header::CACHE_CONTROL, "no-store, max-age=0")
-            .body(Body::from(frame.bytes.clone()))
-            .unwrap_or_else(|_| StatusCode::INTERNAL_SERVER_ERROR.into_response());
+        if now.saturating_sub(frame.timestamp_ms) <= 15_000 {
+            return Response::builder()
+                .status(StatusCode::OK)
+                .header(header::CONTENT_TYPE, frame.mime.as_str())
+                .header("X-Myriad-Camera-Source", "opengl_3d")
+                .header(header::CACHE_CONTROL, "no-store, max-age=0")
+                .body(Body::from(frame.bytes.clone()))
+                .unwrap_or_else(|_| StatusCode::INTERNAL_SERVER_ERROR.into_response());
+        }
     }
     if let Some(bot) = engine.bots.get(&canonical) {
-        let svg = crate::viewport::render_synthetic_bot_svg(&bot, &engine.world);
+        let mut entities: Vec<(String, Vec3d)> = engine
+            .bots
+            .iter()
+            .filter(|b| b.dimension == bot.dimension && b.bot_name != bot.bot_name)
+            .map(|b| (b.bot_name.clone(), b.pos))
+            .collect();
+        for p in engine.player_positions.iter() {
+            if p.dimension == bot.dimension && !entities.iter().any(|(n, _)| n == &p.name) {
+                entities.push((p.name.clone(), p.pos));
+            }
+        }
+        let is_day = engine.world_env.read().is_day;
+        let svg = crate::viewport::render_synthetic_bot_svg_with_env(&bot, &engine.world, &entities, is_day);
         return Response::builder()
             .status(StatusCode::OK)
             .header(header::CONTENT_TYPE, "image/svg+xml; charset=utf-8")
+            .header("X-Myriad-Camera-Source", "voxel_pov")
             .header(header::CACHE_CONTROL, "no-store, max-age=0")
             .body(Body::from(svg))
             .unwrap_or_else(|_| StatusCode::INTERNAL_SERVER_ERROR.into_response());
@@ -527,7 +721,7 @@ async fn post_schematic(
 
 async fn get_map_snapshot(
     State(engine): State<Arc<BrainEngine>>,
-) -> Json<Vec<myriad_nav::world_cache::MapCellSample>> {
+) -> Json<Vec<myriad_nav::MapCellSample>> {
     Json(
         engine
             .world
@@ -634,7 +828,6 @@ async fn post_voice_transcribe(
     State(engine): State<Arc<BrainEngine>>,
     body: Bytes,
 ) -> Response {
-    // Support either JSON payload { audio_base64?, transcript_hint?, filename?, dispatch? } or raw audio bytes
     let mut audio_bytes = body.to_vec();
     let mut filename = "voice.webm".to_string();
     let mut hint: Option<String> = None;
@@ -736,4 +929,3 @@ fn decode_base64_simple(input: &str) -> Vec<u8> {
     }
     out
 }
-
