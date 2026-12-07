@@ -247,4 +247,51 @@ impl RecipeGraph {
         *plan.raw_materials_needed.entry(item.to_string()).or_insert(0) += remaining;
         false
     }
+
+    pub fn mod_breakdown(&self) -> Vec<(String, usize)> {
+        let mut counts: HashMap<String, usize> = HashMap::new();
+        for r in self.recipes_by_id.values() {
+            let ns = r
+                .outputs
+                .first()
+                .and_then(|(id, _)| id.split(':').next())
+                .unwrap_or("minecraft")
+                .to_string();
+            *counts.entry(ns).or_insert(0) += 1;
+        }
+        let mut list: Vec<(String, usize)> = counts.into_iter().collect();
+        list.sort_by(|a, b| b.1.cmp(&a.1).then_with(|| a.0.cmp(&b.0)));
+        list
+    }
+
+    pub fn machine_breakdown(&self) -> Vec<(String, usize)> {
+        let mut counts: HashMap<String, usize> = HashMap::new();
+        for r in self.recipes_by_id.values() {
+            *counts.entry(r.machine_type.clone()).or_insert(0) += 1;
+        }
+        let mut list: Vec<(String, usize)> = counts.into_iter().collect();
+        list.sort_by(|a, b| b.1.cmp(&a.1).then_with(|| a.0.cmp(&b.0)));
+        list
+    }
+
+    pub fn sample_recipes(&self, query: Option<&str>, limit: usize) -> Vec<RecipeEntryWire> {
+        let q = query.unwrap_or("").trim().to_ascii_lowercase();
+        let mut list: Vec<RecipeEntryWire> = self
+            .recipes_by_id
+            .values()
+            .filter(|r| {
+                if q.is_empty() {
+                    return true;
+                }
+                r.recipe_id.to_ascii_lowercase().contains(&q)
+                    || r.machine_type.to_ascii_lowercase().contains(&q)
+                    || r.outputs.iter().any(|(id, _)| id.to_ascii_lowercase().contains(&q))
+                    || r.inputs.iter().any(|(id, _)| id.to_ascii_lowercase().contains(&q))
+            })
+            .cloned()
+            .collect();
+        list.sort_by(|a, b| a.recipe_id.cmp(&b.recipe_id));
+        list.truncate(limit);
+        list
+    }
 }

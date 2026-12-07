@@ -192,3 +192,74 @@ fn bot_reservations_and_portal_cross_work() {
         .iter()
         .any(|w| w.pos.x == 4 && w.pos.z != 0));
 }
+
+#[test]
+fn elytra_glide_crosses_wide_chasm_and_beats_ground_detour() {
+    let world = VoxelWorldCache::new();
+    // Launch pad at x=0..=2, destination pad at x=16..=20, open 12-block void chasm at x=3..=15
+    world.fill_flat_ground("overworld", -2, 2, 69, -2, 2);
+    world.fill_flat_ground("overworld", 16, 20, 63, -2, 2);
+
+    let mut caps = NavCapabilities::default();
+    caps.allow_place = false;
+    caps.has_elytra_rockets = true;
+
+    let goal = GoalBlock::new("overworld", BlockPos::new(18, 64, 0));
+    let plan = plan_path(
+        &world,
+        "overworld",
+        BlockPos::new(0, 70, 0),
+        &goal,
+        &caps,
+        &NavPlanConfig::default(),
+    );
+    assert!(plan.reached_goal, "Elytra must reach across 12-block chasm");
+    assert!(
+        plan.steps
+            .iter()
+            .any(|s| s.kind == MovementKindWire::ElytraGlide),
+        "Expected ElytraGlide steps across chasm, got {:?}",
+        plan.steps
+    );
+}
+
+#[test]
+fn learned_trails_and_spatial_penalties_steer_astar() {
+    let world = VoxelWorldCache::new();
+    world.fill_flat_ground("overworld", 0, 12, 63, -4, 4);
+
+    // Penalize direct centerline at (6, 64, 0) and reward southern player-worn lane at z=2
+    world.add_spatial_penalty("overworld", BlockPos::new(6, 64, 0), 1, 80.0, 50_000);
+    for x in 1..=11 {
+        for _ in 0..8 {
+            world.record_learned_trail("overworld", BlockPos::new(x, 64, 2));
+        }
+    }
+
+    let mut caps = NavCapabilities::default();
+    caps.now_ms = 1_000;
+    caps.allow_break = false;
+    caps.allow_place = false;
+
+    let goal = GoalBlock::new("overworld", BlockPos::new(11, 64, 0));
+    let plan = plan_path(
+        &world,
+        "overworld",
+        BlockPos::new(1, 64, 0),
+        &goal,
+        &caps,
+        &NavPlanConfig::default(),
+    );
+    assert!(plan.reached_goal);
+    assert!(
+        !plan
+            .waypoints
+            .iter()
+            .any(|w| w.pos == BlockPos::new(6, 64, 0)),
+        "Should avoid penalized cell (6,64,0)"
+    );
+    assert!(
+        plan.waypoints.iter().any(|w| w.pos.z == 2),
+        "Should route along learned player trail at z=2"
+    );
+}

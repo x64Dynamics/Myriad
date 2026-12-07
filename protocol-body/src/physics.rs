@@ -72,6 +72,7 @@ pub struct MoveInput {
     pub jump: bool,
     pub sprint: bool,
     pub sneak: bool,
+    pub glide: bool,
 }
 
 const HALF_W: f64 = 0.3;
@@ -81,41 +82,54 @@ pub fn step_physics_tick(state: &mut PhysicsBodyState, input: &MoveInput, grid: 
     let feet = state.pos.to_block_pos();
     state.in_water = grid.is_water(feet);
 
-    // Compute desired horizontal acceleration from yaw + forward/strafe
-    let yaw_rad = (state.yaw as f64).to_radians();
-    let sin_y = yaw_rad.sin();
-    let cos_y = yaw_rad.cos();
-    let base_accel = if state.on_ground {
-        if input.sprint {
-            0.13
-        } else if input.sneak {
-            0.03
+    if input.glide {
+        let yaw_rad = (state.yaw as f64).to_radians();
+        let pitch_rad = (state.pitch as f64).to_radians();
+        let cos_p = pitch_rad.cos();
+        let lx = -yaw_rad.sin() * cos_p;
+        let ly = -pitch_rad.sin();
+        let lz = yaw_rad.cos() * cos_p;
+        let speed = if input.sprint { 0.78 } else { 0.56 };
+        state.vel.x = state.vel.x * 0.35 + lx * speed * 0.65;
+        state.vel.y = state.vel.y * 0.35 + ly * speed * 0.65;
+        state.vel.z = state.vel.z * 0.35 + lz * speed * 0.65;
+    } else {
+        // Compute desired horizontal acceleration from yaw + forward/strafe
+        let yaw_rad = (state.yaw as f64).to_radians();
+        let sin_y = yaw_rad.sin();
+        let cos_y = yaw_rad.cos();
+        let base_accel = if state.on_ground {
+            if input.sprint {
+                0.13
+            } else if input.sneak {
+                0.03
+            } else {
+                0.10
+            }
         } else {
-            0.10
+            0.02
+        };
+
+        let move_x = (-sin_y * input.forward as f64 + cos_y * input.strafe as f64) * base_accel;
+        let move_z = (cos_y * input.forward as f64 + sin_y * input.strafe as f64) * base_accel;
+        state.vel.x += move_x;
+        state.vel.z += move_z;
+
+        if input.jump {
+            if state.on_ground {
+                state.vel.y = 0.42;
+                state.on_ground = false;
+            } else if state.in_water {
+                state.vel.y += 0.04;
+            }
         }
-    } else {
-        0.02
-    };
 
-    let move_x = (-sin_y * input.forward as f64 + cos_y * input.strafe as f64) * base_accel;
-    let move_z = (cos_y * input.forward as f64 + sin_y * input.strafe as f64) * base_accel;
-    state.vel.x += move_x;
-    state.vel.z += move_z;
-
-    if input.jump {
-        if state.on_ground {
-            state.vel.y = 0.42;
-            state.on_ground = false;
-        } else if state.in_water {
-            state.vel.y += 0.04;
+        // Apply gravity
+        if state.in_water {
+            state.vel.y = (state.vel.y - 0.02).max(-0.15);
+        } else {
+            state.vel.y -= 0.08;
         }
-    }
-
-    // Apply gravity
-    if state.in_water {
-        state.vel.y = (state.vel.y - 0.02).max(-0.15);
-    } else {
-        state.vel.y -= 0.08;
     }
 
     // Swept axis-separated AABB resolution

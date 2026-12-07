@@ -3,16 +3,16 @@
   "sharedJavaTarget": 8,
   "jarInJar": false,
   "targets": [
-    { "mc": "1.7.10", "loader": "forge", "java": 8, "status": "adapter_compile_verified", "notes": "GTNH / legacy MCP numeric block-id adapter" },
-    { "mc": "1.12.2", "loader": "forge", "java": 8, "status": "adapter_compile_verified", "notes": "Classic tech/RPG IBlockState + OreDict adapter" },
-    { "mc": "1.16.5", "loader": "forge", "java": 8, "status": "adapter_compile_verified", "notes": "Flattened BlockState + Container adapter" },
-    { "mc": "1.16.5", "loader": "fabric", "java": 8, "status": "adapter_compile_verified", "notes": "Fabric legacy entrypoint + fake player bridge" },
-    { "mc": "1.20.1", "loader": "forge", "java": 17, "status": "adapter_compile_verified", "notes": "ATM9 / Create / Mekanism / AE2 / JEI / FTB Quests bridge" },
-    { "mc": "1.20.1", "loader": "fabric", "java": 17, "status": "adapter_compile_verified", "notes": "Fabric 1.20.1 Transfer API + EMI/REI soft hooks" },
-    { "mc": "1.21.1", "loader": "neoforge", "java": 21, "status": "adapter_compile_verified", "notes": "DataComponentMap + NeoForge capability scanner + BrainSocketClient & UniversalCommand dispatcher" },
-    { "mc": "1.21.1", "loader": "fabric", "java": 21, "status": "live_game_verified", "notes": "Standalone Pure-Myriad live-verified in MC 1.21.1 + Fabric 0.16.14 (ServerPlayer FakePlayers, Client KVM, World/LAN Manager, Live OpenGL JPEG VideoFrame Stream, -Dmyriad.headless=true Mixins, DataComponents extractor, In-GUI [Myriad Sort], Modpack Reflection Bridge)" },
-    { "mc": "1.20-1.21", "loader": "spigot", "java": 17, "status": "plugin_jar_verified", "notes": "Compiled against org.spigotmc:spigot-api:1.21.1-R0.1-SNAPSHOT with SpigotMyriadPlugin JavaPlugin entrypoint + /myriad command & zero nested JARs" },
-    { "mc": "1.20-1.21", "loader": "paper", "java": 21, "status": "plugin_jar_verified", "notes": "Compiled against io.papermc.paper:paper-api:1.21.1-R0.1-SNAPSHOT with PaperMyriadPlugin entrypoint + CommandMap/Adventure + zero nested JARs" },
-    { "mc": "1.20-1.21", "loader": "folia", "java": 21, "status": "plugin_jar_verified", "notes": "Compiled against dev.folia:folia-api:1.21.4-R0.1-SNAPSHOT with FoliaMyriadPlugin GlobalRegionScheduler/RegionScheduler + zero nested JARs" }
+    { "mc": "1.7.10", "loader": "forge", "versionDir": "versions/1.7.10", "java": 8, "status": "adapter_compile_verified", "notes": "GTNH / legacy MCP numeric block-id VersionAdapter + Forge LoaderAdapter" },
+    { "mc": "1.12.2", "loader": "forge", "versionDir": "versions/1.12.2", "java": 8, "status": "adapter_compile_verified", "notes": "Classic tech/RPG IBlockState + OreDict VersionAdapter" },
+    { "mc": "1.16.5", "loader": "forge", "versionDir": "versions/1.16.5", "java": 8, "status": "adapter_compile_verified", "notes": "Flattened BlockState + Container VersionAdapter" },
+    { "mc": "1.16.5", "loader": "fabric", "versionDir": "versions/1.16.5", "java": 8, "status": "adapter_compile_verified", "notes": "Thin Fabric LoaderAdapter/ClientAdapter + 1.16.5 VersionAdapter" },
+    { "mc": "1.20.1", "loader": "forge", "versionDir": "versions/1.20.1", "java": 17, "status": "adapter_compile_verified", "notes": "ATM9 / Create / Mekanism / AE2 / JEI / FTB Quests VersionAdapter" },
+    { "mc": "1.20.1", "loader": "fabric", "versionDir": "versions/1.20.1", "java": 17, "status": "adapter_compile_verified", "notes": "Thin Fabric LoaderAdapter/ClientAdapter + 1.20.1 VersionAdapter" },
+    { "mc": "1.21.1", "loader": "neoforge", "versionDir": "versions/1.21.1", "java": 21, "status": "adapter_compile_verified", "notes": "NeoForge LoaderAdapter + 1.21.1 DataComponents VersionAdapter" },
+    { "mc": "1.21.1", "loader": "fabric", "versionDir": "versions/1.21.1", "java": 21, "status": "live_game_verified", "notes": "Full live 1.21.1 implementation under versions/1.21.1 wired via thin loader/fabric LoaderAdapter & ClientAdapter (Elytra, FakeServerPlayer, FrameStreamer, ModpackBridge, PlayerObservation, ClientController)" },
+    { "mc": "1.20-1.21", "loader": "spigot", "versionDir": "plugins/spigot", "java": 17, "status": "plugin_jar_verified", "notes": "Spigot PluginEntry + PluginBridge (zero nested JARs)" },
+    { "mc": "1.20-1.21", "loader": "paper", "versionDir": "plugins/paper", "java": 21, "status": "plugin_jar_verified", "notes": "Paper PluginEntry + PluginBridge (zero nested JARs)" },
+    { "mc": "1.20-1.21", "loader": "folia", "versionDir": "plugins/folia", "java": 21, "status": "plugin_jar_verified", "notes": "Folia PluginEntry + PluginBridge GlobalRegionScheduler/RegionScheduler (zero nested JARs)" }
   ]
 }

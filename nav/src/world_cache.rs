@@ -203,6 +203,8 @@ pub struct VoxelWorldCache {
     portals: RwLock<Vec<PortalLink>>,
     protected_zones: RwLock<Vec<ProtectedZone>>,
     reservations: RwLock<Vec<BotReservation>>,
+    learned_trails: DashMap<(String, BlockPos), u32>,
+    spatial_penalties: DashMap<(String, BlockPos), (f32, u64)>,
 }
 
 impl Default for VoxelWorldCache {
@@ -220,6 +222,8 @@ impl VoxelWorldCache {
             portals: RwLock::new(Vec::new()),
             protected_zones: RwLock::new(Vec::new()),
             reservations: RwLock::new(Vec::new()),
+            learned_trails: DashMap::new(),
+            spatial_penalties: DashMap::new(),
         }
     }
 
@@ -445,6 +449,65 @@ impl VoxelWorldCache {
             }
         }
         0.0
+    }
+
+    pub fn record_learned_trail(&self, dim: &str, pos: BlockPos) {
+        let key = (dim.to_string(), pos);
+        let mut entry = self.learned_trails.entry(key).or_insert(0);
+        *entry = (*entry).saturating_add(1).min(1000);
+    }
+
+    pub fn trail_cost_multiplier(&self, dim: &str, pos: BlockPos) -> f32 {
+        if let Some(cnt) = self.learned_trails.get(&(dim.to_string(), pos)) {
+            if *cnt > 0 {
+                return (1.0 - (*cnt as f32 * 0.04)).clamp(0.72, 1.0);
+            }
+        }
+        1.0
+    }
+
+    pub fn add_spatial_penalty(
+        &self,
+        dim: &str,
+        center: BlockPos,
+        radius: i32,
+        penalty: f32,
+        expires_at_ms: u64,
+    ) {
+        let r = radius.clamp(0, 4);
+        for dy in -1..=1 {
+            for dx in -r..=r {
+                for dz in -r..=r {
+                    let dist = ((dx * dx + dy * dy + dz * dz) as f32).sqrt();
+                    let delta = penalty / (1.0 + dist);
+                    let pos = center.offset(dx, dy, dz);
+                    let key = (dim.to_string(), pos);
+                    let mut entry = self.spatial_penalties.entry(key).or_insert((0.0, expires_at_ms));
+                    entry.0 = (entry.0 + delta).min(120.0);
+                    entry.1 = entry.1.max(expires_at_ms);
+                }
+            }
+        }
+    }
+
+    pub fn spatial_penalty(&self, dim: &str, pos: BlockPos, now_ms: u64) -> f32 {
+        if let Some(entry) = self.spatial_penalties.get(&(dim.to_string(), pos)) {
+            if now_ms == 0 || now_ms <= entry.1 {
+                return entry.0;
+            }
+        }
+        0.0
+    }
+
+    pub fn learned_trail_count(&self) -> usize {
+        self.learned_trails.len()
+    }
+
+    pub fn active_penalty_count(&self, now_ms: u64) -> usize {
+        self.spatial_penalties
+            .iter()
+            .filter(|e| now_ms == 0 || now_ms <= e.value().1)
+            .count()
     }
 
     pub fn raycast_los(&self, dim: &str, eye: Vec3d, target: BlockPos, face: Option<BlockFace>) -> bool {

@@ -11,14 +11,18 @@ use crate::community::{
     AiConfigPublicView, BotPersona, BotSocialState, CommunityConfig, DialogueTurn,
 };
 use crate::domains::inventory_qol::{infer_category, infer_mod_id, plan_nested_storage_overflow};
-use crate::htn::{compute_resilient_waypoints, step_htn_plan, HtnPlan, HtnStepContext};
+use crate::htn::{
+    build_bot_nav_capabilities, compute_resilient_waypoints_with_caps, step_htn_plan, HtnPlan,
+    HtnStepContext,
+};
+use crate::learning::{LearningEngine, LearningSnapshot};
 use crate::locks::ResourceLockManager;
 use crate::memory::{
     DeathBeaconRecord, MemoryStore, PendingApprovalRecord, StockRuleRecord, StorageEntryRecord,
     ZoneRecord,
 };
 use crate::modpack::autopilot::IdleAutopilot;
-use crate::modpack::recipe_graph::RecipeGraph;
+use crate::modpack::recipe_graph::{CraftPlan, RecipeGraph};
 use crate::modpack::strategy::{ModpackStateSnapshot, RankedStrategy, StrategyEvaluator};
 use crate::nlu::{IntentKind, OfflineNlu, ParsedIntent};
 use crate::roles::{BotRoleProfile, SkillDomain};
@@ -158,6 +162,7 @@ pub struct CommandResponse {
 pub struct BrainEngine {
     pub world: VoxelWorldCache,
     pub memory: MemoryStore,
+    pub learning: LearningEngine,
     pub nlu: RwLock<OfflineNlu>,
     pub recipes: RwLock<RecipeGraph>,
     pub quests: RwLock<Vec<QuestEntryWire>>,
@@ -204,6 +209,7 @@ impl BrainEngine {
         let engine = Arc::new(Self {
             world: VoxelWorldCache::new(),
             memory,
+            learning: LearningEngine::new(),
             nlu: RwLock::new(OfflineNlu::default()),
             recipes: RwLock::new(RecipeGraph::new()),
             quests: RwLock::new(Vec::new()),
@@ -259,6 +265,17 @@ impl BrainEngine {
             for ap in approvals {
                 engine.pending_approvals.insert(ap.approval_id.clone(), ap);
             }
+        }
+        {
+            let mut rec = engine.recipes.write();
+            let mut nlu = engine.nlu.write();
+            engine.learning.hydrate_from_memory(
+                &engine.memory,
+                &engine.world,
+                &mut rec,
+                &mut nlu,
+                Self::now_ms(),
+            );
         }
         engine
     }
@@ -711,9 +728,13 @@ impl BrainEngine {
             }
             WireMessage::RegistryCatalogBatch { items } => {
                 self.nlu.write().register_registry_items(&items);
+                let _ = self.memory.upsert_modpack_catalog_batch(&items, Self::now_ms());
+                let _ = self.events_tx.send("modpack".to_string());
             }
             WireMessage::RecipeBatch { recipes } => {
                 self.recipes.write().insert_batch(&recipes);
+                let _ = self.memory.upsert_modpack_recipes_batch(&recipes, Self::now_ms());
+                let _ = self.events_tx.send("modpack".to_string());
             }
             WireMessage::QuestBookBatch { quests } => {
                 *self.quests.write() = quests;
@@ -733,18 +754,47 @@ impl BrainEngine {
                     died_at_ms: now,
                     recovered: false,
                 });
+                self.learning.record_mistake(
+                    &self.memory,
+                    &self.world,
+                    bot_name,
+                    &dimension,
+                    pos,
+                    "survival",
+                    "bot_death",
+                    &cause,
+                    45.0,
+                    now,
+                );
                 let msg = format!(
                     "[Myriad] {} went down at ({},{},{}) in {} ('{}') — sending rescue!",
                     bot_name, pos.x, pos.y, pos.z, dimension, cause
                 );
                 self.push_chat("Myriad", &msg, "alert");
                 self.deliver_chat_to_world(&msg);
+                let _ = self.events_tx.send("learning".to_string());
             }
             WireMessage::ActionAck {
                 action_id,
                 success,
                 reason,
             } => {
+                if !success {
+                    if let Some(bot) = self.bots.get(bot_name) {
+                        self.learning.record_mistake(
+                            &self.memory,
+                            &self.world,
+                            bot_name,
+                            &bot.dimension,
+                            bot.pos.to_block_pos(),
+                            "action",
+                            "motor_or_container",
+                            reason.as_deref().unwrap_or("action_failed"),
+                            15.0,
+                            Self::now_ms(),
+                        );
+                    }
+                }
                 if let Some((_, ack_tx)) = self.pending_acks.remove(&action_id) {
                     let _ = ack_tx.send(serde_json::json!({
                         "action_id": action_id,
@@ -799,7 +849,77 @@ impl BrainEngine {
                 let parsed: serde_json::Value = serde_json::from_str(&payload_json)
                     .unwrap_or_else(|_| serde_json::json!({ "raw": payload_json }));
                 let now = Self::now_ms();
-                if state_kind == "players" {
+                if state_kind == "player_observation" {
+                    if let (Some(player), Some(x), Some(y), Some(z), Some(kind)) = (
+                        parsed.get("player").and_then(|v| v.as_str()),
+                        parsed.get("x").and_then(|v| v.as_i64()),
+                        parsed.get("y").and_then(|v| v.as_i64()),
+                        parsed.get("z").and_then(|v| v.as_i64()),
+                        parsed.get("kind").and_then(|v| v.as_str()),
+                    ) {
+                        let dim = parsed
+                            .get("dimension")
+                            .and_then(|v| v.as_str())
+                            .unwrap_or("minecraft:overworld");
+                        let detail = parsed.get("detail").and_then(|v| v.as_str()).unwrap_or("");
+                        self.learning.observe_player_event(
+                            &self.memory,
+                            &self.world,
+                            player,
+                            dim,
+                            BlockPos::new(x as i32, y as i32, z as i32),
+                            kind,
+                            detail,
+                            now,
+                        );
+                        let _ = self.events_tx.send("learning".to_string());
+                    }
+                } else if state_kind == "nav_feedback" {
+                    let dim = parsed
+                        .get("dimension")
+                        .and_then(|v| v.as_str())
+                        .unwrap_or("minecraft:overworld");
+                    let sx = parsed.get("stuck_x").and_then(|v| v.as_i64()).unwrap_or(0) as i32;
+                    let sy = parsed.get("stuck_y").and_then(|v| v.as_i64()).unwrap_or(64) as i32;
+                    let sz = parsed.get("stuck_z").and_then(|v| v.as_i64()).unwrap_or(0) as i32;
+                    let tx = parsed.get("target_x").and_then(|v| v.as_i64()).unwrap_or(sx as i64) as i32;
+                    let ty = parsed.get("target_y").and_then(|v| v.as_i64()).unwrap_or(sy as i64) as i32;
+                    let tz = parsed.get("target_z").and_then(|v| v.as_i64()).unwrap_or(sz as i64) as i32;
+                    let reason = parsed.get("reason").and_then(|v| v.as_str()).unwrap_or("waypoint_stalled");
+                    self.learning.record_mistake(
+                        &self.memory,
+                        &self.world,
+                        bot_name,
+                        dim,
+                        BlockPos::new(sx, sy, sz),
+                        "navigation",
+                        &format!("({}, {}, {})", tx, ty, tz),
+                        reason,
+                        28.0,
+                        now,
+                    );
+                    if let Some(bot) = self.bots.get(bot_name).map(|b| b.clone()) {
+                        let caps = build_bot_nav_capabilities(&bot, now);
+                        let replan = compute_resilient_waypoints_with_caps(
+                            &self.world,
+                            &bot.dimension,
+                            bot.pos,
+                            BlockPos::new(tx, ty, tz),
+                            1,
+                            &caps,
+                        );
+                        if !replan.is_empty() {
+                            if let Some(sender) = self.bot_senders.get(bot_name) {
+                                let _ = sender.send(WireMessage::SetWaypointPath {
+                                    path_id: self.next_seq(),
+                                    dimension: bot.dimension.clone(),
+                                    nodes: replan,
+                                });
+                            }
+                        }
+                    }
+                    let _ = self.events_tx.send("learning".to_string());
+                } else if state_kind == "players" {
                     if let Some(players) = parsed.get("players").and_then(|v| v.as_array()) {
                         for p in players {
                             if let Some(name) = p.get("name").and_then(|v| v.as_str()) {
@@ -813,6 +933,27 @@ impl BrainEngine {
                                     p.get("y").and_then(|v| v.as_f64()).unwrap_or(64.0),
                                     p.get("z").and_then(|v| v.as_f64()).unwrap_or(0.5),
                                 );
+                                let moved_far = self
+                                    .player_positions
+                                    .get(name)
+                                    .map(|prev| {
+                                        let pb = prev.pos.to_block_pos();
+                                        let cb = pos.to_block_pos();
+                                        (cb.x - pb.x).abs() + (cb.z - pb.z).abs() >= 2
+                                    })
+                                    .unwrap_or(false);
+                                if moved_far {
+                                    self.learning.observe_player_event(
+                                        &self.memory,
+                                        &self.world,
+                                        name,
+                                        &dim,
+                                        pos.to_block_pos(),
+                                        "trail",
+                                        "player_walk",
+                                        now,
+                                    );
+                                }
                                 self.player_positions.insert(
                                     name.to_string(),
                                     PlayerLiveState {
@@ -1062,6 +1203,8 @@ impl BrainEngine {
             "raining": env.raining,
             "world_time": env.world_time,
             "recent_chat": recent_chat,
+            "recipe_count": self.recipes.read().recipe_count(),
+            "learning": self.learning.build_world_summary(&self.memory, &self.world, Self::now_ms()),
         })
     }
 
@@ -1616,30 +1759,39 @@ impl BrainEngine {
             contract.status = ContractStatus::Assigned;
             contract.assigned_bot = Some(winner_name.clone());
 
-            let base_chest = self
-                .memory
-                .search_storage("")
-                .ok()
-                .and_then(|v| v.first().map(|s| s.pos));
+            let base_chest = self.learning.best_base_chest(
+                &contract.dimension,
+                contract.target_pos.to_block_pos(),
+                &self.memory,
+            );
+            let craft_plan_opt = if let ContractKind::CraftAndStock { item_id, qty } = &contract.kind {
+                Some(self.plan_modpack_craft(item_id, *qty))
+            } else {
+                None
+            };
 
             if let Some(mut bot) = self.bots.get_mut(winner_name) {
+                let now = Self::now_ms();
                 bot.active_task = Some(contract.title.clone());
                 bot.active_priority = contract.priority;
                 bot.activity = contract.title.clone();
 
                 let target_block = contract.target_pos.to_block_pos();
-                let waypoints = compute_resilient_waypoints(
+                let caps = build_bot_nav_capabilities(&bot, now);
+                let waypoints = compute_resilient_waypoints_with_caps(
                     &self.world,
                     &bot.dimension,
-                    &bot.bot_id,
                     bot.pos,
                     target_block,
                     if contract.requires_inventory_space { 2 } else { 1 },
-                    Self::now_ms(),
+                    &caps,
                 );
                 bot.active_waypoints = waypoints.clone();
 
-                let htn = HtnPlan::compile_from_contract(&contract, &bot, base_chest, Self::now_ms());
+                let mut htn = HtnPlan::compile_from_contract(&contract, &bot, base_chest, now);
+                if let Some(ref cplan) = craft_plan_opt {
+                    htn.apply_craft_plan(cplan, now);
+                }
                 if let Ok(pj) = serde_json::to_string(&htn) {
                     let _ = self.memory.upsert_htn_plan(
                         &htn.plan_id,
@@ -1671,7 +1823,7 @@ impl BrainEngine {
     }
 
     pub fn step_all_htn_plans(&self) {
-        let base_chest = self
+        let fallback_chest = self
             .memory
             .search_storage("")
             .ok()
@@ -1705,6 +1857,10 @@ impl BrainEngine {
             if bot_state.paused {
                 continue;
             }
+            let base_chest = self
+                .learning
+                .best_base_chest(&bot_state.dimension, bot_state.pos.to_block_pos(), &self.memory)
+                .or(fallback_chest);
             let mut seq_gen = || self.next_seq();
             let (wires, completed) = step_htn_plan(
                 plan_ref.value_mut(),
@@ -1828,14 +1984,14 @@ impl BrainEngine {
             let tx_z = (anchor.z + angle.sin() * radius).floor() as i32;
             let target = BlockPos::new(tx_x, anchor.y.round() as i32, tx_z);
 
-            let waypoints = compute_resilient_waypoints(
+            let caps = build_bot_nav_capabilities(chosen, now);
+            let waypoints = compute_resilient_waypoints_with_caps(
                 &self.world,
                 &chosen.dimension,
-                &chosen.bot_id,
                 chosen.pos,
                 target,
                 2,
-                now,
+                &caps,
             );
             if !waypoints.is_empty() {
                 if let Some(mut bot_mut) = self.bots.get_mut(&chosen.bot_name) {
@@ -2375,6 +2531,67 @@ impl BrainEngine {
             assigned_bot: None,
             created_at_ms: now,
         })
+    }
+
+    pub fn learning_snapshot(&self) -> LearningSnapshot {
+        self.learning
+            .snapshot(&self.memory, &self.world, Self::now_ms())
+    }
+
+    pub fn modpack_overview(&self, query: Option<&str>) -> serde_json::Value {
+        let rec = self.recipes.read();
+        let catalog_count = self.memory.modpack_catalog_count().unwrap_or(0);
+        let quests_count = self.quests.read().len();
+        let mods: Vec<serde_json::Value> = rec
+            .mod_breakdown()
+            .into_iter()
+            .take(24)
+            .map(|(mod_id, count)| serde_json::json!({ "mod_id": mod_id, "count": count }))
+            .collect();
+        let machines: Vec<serde_json::Value> = rec
+            .machine_breakdown()
+            .into_iter()
+            .take(24)
+            .map(|(machine, count)| serde_json::json!({ "machine": machine, "count": count }))
+            .collect();
+        let sample_recipes = rec.sample_recipes(query, 40);
+        serde_json::json!({
+            "recipe_count": rec.recipe_count(),
+            "catalog_count": catalog_count,
+            "quests_count": quests_count,
+            "mods": mods,
+            "machines": machines,
+            "sample_recipes": sample_recipes,
+        })
+    }
+
+    pub fn plan_modpack_craft(&self, item_id: &str, qty: u32) -> CraftPlan {
+        let norm_id = if item_id.contains(':') {
+            item_id.to_ascii_lowercase()
+        } else {
+            format!("minecraft:{}", item_id.trim().to_ascii_lowercase().replace(' ', "_"))
+        };
+        let mut stock: HashMap<String, u32> = HashMap::new();
+        for b in self.bots.iter() {
+            if b.body_kind == BodyKind::HumanClient || b.body_kind == BodyKind::ServerPlugin {
+                continue;
+            }
+            for s in &b.slots {
+                if s.count > 0 && s.item_id != "minecraft:air" {
+                    *stock.entry(s.item_id.clone()).or_insert(0) += s.count as u32;
+                }
+            }
+        }
+        if let Ok(stored) = self.memory.search_storage("") {
+            for row in stored {
+                if row.count > 0 {
+                    *stock.entry(row.item_id).or_insert(0) += row.count;
+                }
+            }
+        }
+        self.recipes
+            .read()
+            .solve_crafting_plan(&norm_id, qty, &stock, None)
     }
 
     pub fn seed_demo_world(&self) {

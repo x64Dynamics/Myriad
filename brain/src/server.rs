@@ -256,6 +256,9 @@ pub fn build_http_router(engine: Arc<BrainEngine>, dashboard_dist: Option<PathBu
         .route("/api/lan/worlds", get(get_lan_worlds))
         .route("/api/storage", get(get_storage))
         .route("/api/strategies", get(get_strategies))
+        .route("/api/learning", get(get_learning))
+        .route("/api/modpack", get(get_modpack))
+        .route("/api/modpack/plan", get(get_modpack_plan))
         .route("/api/stocks", post(post_stock))
         .route("/api/zones", post(post_zone))
         .route("/api/schematics/upload", post(post_schematic))
@@ -904,6 +907,37 @@ async fn post_inbound_integration(
             .process_command(&sender, &req.text, None, "minecraft:overworld")
             .await,
     )
+}
+
+#[derive(Debug, Deserialize)]
+struct ModpackQuery {
+    q: Option<String>,
+}
+
+#[derive(Debug, Deserialize)]
+struct ModpackPlanQuery {
+    item: String,
+    qty: Option<u32>,
+}
+
+async fn get_learning(
+    State(engine): State<Arc<BrainEngine>>,
+) -> Json<crate::learning::LearningSnapshot> {
+    Json(engine.learning_snapshot())
+}
+
+async fn get_modpack(
+    State(engine): State<Arc<BrainEngine>>,
+    Query(query): Query<ModpackQuery>,
+) -> Json<serde_json::Value> {
+    Json(engine.modpack_overview(query.q.as_deref()))
+}
+
+async fn get_modpack_plan(
+    State(engine): State<Arc<BrainEngine>>,
+    Query(query): Query<ModpackPlanQuery>,
+) -> Json<crate::modpack::recipe_graph::CraftPlan> {
+    Json(engine.plan_modpack_craft(&query.item, query.qty.unwrap_or(1).clamp(1, 512)))
 }
 
 fn decode_base64_simple(input: &str) -> Vec<u8> {

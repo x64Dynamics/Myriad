@@ -1353,3 +1353,148 @@ async fn specialist_accepts_explicit_move_and_look_at_stays_chat() {
     }
     assert!(saw_look, "Expected bot.look_at control command sent to Kyro");
 }
+
+#[tokio::test]
+async fn learning_engine_induces_player_trails_macros_and_mistake_penalties() {
+    use myriad_wire::{RecipeEntryWire, WireMessage};
+
+    let engine = BrainEngine::new_in_memory().unwrap();
+    let (tx_coord, _rx_coord) = mpsc::unbounded_channel();
+    engine.register_bot(
+        "coord-1".into(),
+        "ServerCoord".into(),
+        BodyKind::ServerPlugin,
+        "1.21.1".into(),
+        "fabric".into(),
+        "coordinator".into(),
+        tx_coord,
+    );
+    let (tx_kyro, _rx_kyro) = mpsc::unbounded_channel();
+    engine.register_bot(
+        "fake-kyro".into(),
+        "Kyro".into(),
+        BodyKind::ServerFakePlayer,
+        "1.21.1".into(),
+        "fabric".into(),
+        "scout".into(),
+        tx_kyro,
+    );
+    if let Some(mut bot) = engine.bots.get_mut("Kyro") {
+        bot.slots = vec![
+            ItemStackWire::new(7, "minecraft:elytra", 1),
+            ItemStackWire::new(8, "minecraft:firework_rocket", 32),
+        ];
+    }
+
+    // 1. Feed real human player observations (trail, break log -> interact crafting_table -> chest landmark)
+    for (x, kind, detail) in [
+        (4, "trail", "minecraft:diamond_pickaxe"),
+        (5, "break_block", "minecraft:oak_log"),
+        (6, "interact_block", "minecraft:crafting_table"),
+        (7, "interact_block", "minecraft:chest"),
+    ] {
+        engine.handle_wire_message(
+            "ServerCoord",
+            WireMessage::UniversalState {
+                bot_id: "coord-1".into(),
+                action_id: 0,
+                state_kind: "player_observation".into(),
+                payload_json: serde_json::json!({
+                    "player": "DevPlayer",
+                    "dimension": "minecraft:overworld",
+                    "x": x, "y": 64, "z": 5,
+                    "kind": kind,
+                    "detail": detail
+                })
+                .to_string(),
+            },
+        );
+    }
+
+    // 2. Feed nav stall mistake feedback
+    engine.handle_wire_message(
+        "Kyro",
+        WireMessage::UniversalState {
+            bot_id: "fake-kyro".into(),
+            action_id: 0,
+            state_kind: "nav_feedback".into(),
+            payload_json: serde_json::json!({
+                "dimension": "minecraft:overworld",
+                "stuck_x": 12, "stuck_y": 64, "stuck_z": 12,
+                "target_x": 18, "target_y": 64, "target_z": 18,
+                "reason": "waypoint_stalled"
+            })
+            .to_string(),
+        },
+    );
+
+    // 3. Ingest recipes and test multi-step craft planning
+    engine.handle_wire_message(
+        "ServerCoord",
+        WireMessage::RecipeBatch {
+            recipes: vec![
+                RecipeEntryWire {
+                    recipe_id: "minecraft:oak_planks".into(),
+                    machine_type: "crafting_table".into(),
+                    inputs: vec![("minecraft:oak_log".into(), 1)],
+                    catalysts: vec![],
+                    outputs: vec![("minecraft:oak_planks".into(), 4)],
+                    byproducts: vec![],
+                    energy_per_tick: 0,
+                    duration_ticks: 10,
+                },
+                RecipeEntryWire {
+                    recipe_id: "minecraft:stick".into(),
+                    machine_type: "crafting_table".into(),
+                    inputs: vec![("minecraft:oak_planks".into(), 2)],
+                    catalysts: vec![],
+                    outputs: vec![("minecraft:stick".into(), 4)],
+                    byproducts: vec![],
+                    energy_per_tick: 0,
+                    duration_ticks: 10,
+                },
+                RecipeEntryWire {
+                    recipe_id: "minecraft:wooden_pickaxe".into(),
+                    machine_type: "crafting_table".into(),
+                    inputs: vec![
+                        ("minecraft:oak_planks".into(), 3),
+                        ("minecraft:stick".into(), 2),
+                    ],
+                    catalysts: vec![],
+                    outputs: vec![("minecraft:wooden_pickaxe".into(), 1)],
+                    byproducts: vec![],
+                    energy_per_tick: 0,
+                    duration_ticks: 10,
+                },
+            ],
+        },
+    );
+
+    let snap = engine.learning_snapshot();
+    assert!(snap.total_trails >= 1, "Expected trail stored in VoxelWorldCache");
+    assert!(!snap.macros.is_empty(), "Expected recurring player macro induced");
+    assert!(!snap.failures.is_empty(), "Expected nav stall failure episode recorded");
+    assert!(snap.landmarks.len() >= 2, "Expected workbench and chest landmarks extracted");
+    assert!(engine.world.spatial_penalty("minecraft:overworld", BlockPos::new(12, 64, 12), BrainEngine::now_ms()) > 10.0);
+
+    let craft_plan = engine.plan_modpack_craft("minecraft:wooden_pickaxe", 1);
+    assert!(craft_plan.steps.len() >= 3, "Expected multi-step oak_planks + stick + pickaxe chain, got {:?}", craft_plan.steps);
+    assert!(craft_plan.raw_materials_needed.contains_key("minecraft:oak_log"));
+
+    // 4. Test Elytra flight NLU + HTN waypoint generation
+    let fly_resp = engine
+        .process_command(
+            "DevPlayer",
+            "kyro fly to 80 75 -80",
+            Some(Vec3d::new(0.5, 64.0, 0.5)),
+            "minecraft:overworld",
+        )
+        .await;
+    assert_eq!(fly_resp.negotiation.as_ref().and_then(|n| n.winner.as_deref()), Some("Kyro"));
+    let bot_wps = engine.bots.get("Kyro").unwrap().active_waypoints.clone();
+    assert!(
+        bot_wps.iter().any(|w| w.movement_kind == myriad_wire::MovementKindWire::ElytraGlide),
+        "Expected ElytraGlide waypoints for equipped bot flying >= 16 blocks, got {:?}",
+        bot_wps
+    );
+}

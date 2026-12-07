@@ -785,34 +785,48 @@ impl ProtocolBotClient {
                     } else if let Some(wp) = active_waypoints.front() {
                         let target = Vec3d::new(wp.pos.x as f64 + 0.5, wp.pos.y as f64, wp.pos.z as f64 + 0.5);
                         let dx = target.x - physics.pos.x;
+                        let dy = target.y - physics.pos.y;
                         let dz = target.z - physics.pos.z;
                         let horiz_dist = (dx * dx + dz * dz).sqrt();
-                        if horiz_dist < 0.55 && (target.y - physics.pos.y).abs() <= 1.25 {
+                        let is_elytra = wp.movement_kind == myriad_wire::MovementKindWire::ElytraGlide;
+                        let reached = if is_elytra {
+                            (dx * dx + dy * dy + dz * dz).sqrt() < 2.2
+                                || (active_waypoints.len() == 1 && horiz_dist < 1.5 && dy.abs() <= 2.5)
+                        } else {
+                            horiz_dist < 0.55 && dy.abs() <= 1.25
+                        };
+                        if reached {
                             active_waypoints.pop_front();
                         } else {
                             let (tyaw, tpitch) = SmoothLookController::look_angles_to(
                                 Vec3d::new(physics.pos.x, physics.pos.y + 1.62, physics.pos.z),
-                                Vec3d::new(target.x, target.y + 1.0, target.z),
+                                Vec3d::new(target.x, target.y + if is_elytra { 0.5 } else { 1.0 }, target.z),
                             );
                             let (nyaw, npitch) = look.step_toward(tyaw, tpitch);
                             physics.yaw = nyaw;
                             physics.pitch = npitch;
-                            let mut yaw_err = (tyaw - nyaw) % 360.0;
-                            if yaw_err > 180.0 { yaw_err -= 360.0; }
-                            if yaw_err < -180.0 { yaw_err += 360.0; }
-                            let abs_err = yaw_err.abs();
-                            if abs_err > 65.0 {
-                                move_in.forward = 0.0;
-                                move_in.sprint = false;
-                            } else if abs_err > 25.0 {
-                                move_in.forward = (abs_err.to_radians().cos()).max(0.15);
-                                move_in.sprint = false;
-                            } else {
+                            if is_elytra {
+                                move_in.glide = true;
                                 move_in.forward = 1.0;
-                                move_in.sprint = horiz_dist > 2.2;
-                            }
-                            if target.y > physics.pos.y + 0.35 {
-                                move_in.jump = true;
+                                move_in.sprint = true;
+                            } else {
+                                let mut yaw_err = (tyaw - nyaw) % 360.0;
+                                if yaw_err > 180.0 { yaw_err -= 360.0; }
+                                if yaw_err < -180.0 { yaw_err += 360.0; }
+                                let abs_err = yaw_err.abs();
+                                if abs_err > 65.0 {
+                                    move_in.forward = 0.0;
+                                    move_in.sprint = false;
+                                } else if abs_err > 25.0 {
+                                    move_in.forward = (abs_err.to_radians().cos()).max(0.15);
+                                    move_in.sprint = false;
+                                } else {
+                                    move_in.forward = 1.0;
+                                    move_in.sprint = horiz_dist > 2.2;
+                                }
+                                if target.y > physics.pos.y + 0.35 {
+                                    move_in.jump = true;
+                                }
                             }
                         }
                     }

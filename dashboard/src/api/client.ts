@@ -233,6 +233,98 @@ export interface PendingApprovalDto {
   created_at_ms: number;
 }
 
+export interface PlayerObservationDto {
+  id: number;
+  player_name: string;
+  dimension: string;
+  pos: BlockPos;
+  kind: string;
+  detail: string;
+  observed_at_ms: number;
+}
+
+export interface FailureEpisodeDto {
+  id: number;
+  bot_name: string;
+  dimension: string;
+  pos: BlockPos;
+  action_kind: string;
+  target_desc: string;
+  reason: string;
+  penalty: number;
+  occurred_at_ms: number;
+}
+
+export interface LearnedMacroDto {
+  macro_key: string;
+  trigger_context: string;
+  sequence_json: string;
+  support_count: number;
+  updated_at_ms: number;
+}
+
+export interface LandmarkDto {
+  kind: string;
+  label: string;
+  dimension: string;
+  pos: BlockPos;
+  updated_at_ms: number;
+}
+
+export interface LearningSnapshotDto {
+  total_trails: number;
+  active_penalties: number;
+  observations: PlayerObservationDto[];
+  macros: LearnedMacroDto[];
+  failures: FailureEpisodeDto[];
+  landmarks: LandmarkDto[];
+}
+
+export interface RecipeEntryDto {
+  recipe_id: string;
+  machine_type: string;
+  inputs: [string, number][];
+  catalysts: string[];
+  outputs: [string, number][];
+  byproducts: [string, number][];
+  energy_per_tick: number;
+  duration_ticks: number;
+}
+
+export interface ModpackOverviewDto {
+  recipe_count: number;
+  catalog_count: number;
+  quests_count: number;
+  mods: { mod_id: string; count: number }[];
+  machines: { machine: string; count: number }[];
+  sample_recipes: RecipeEntryDto[];
+}
+
+export interface CraftStepDto {
+  recipe_id: string;
+  machine_type: string;
+  output_item: string;
+  runs: number;
+  produced_qty: number;
+  inputs_consumed: [string, number][];
+  catalysts_required: string[];
+  byproducts: [string, number][];
+  energy_cost: number;
+  duration_ticks: number;
+}
+
+export interface CraftPlanDto {
+  target_item: string;
+  target_qty: number;
+  steps: CraftStepDto[];
+  raw_materials_needed: Record<string, number>;
+  catalysts_needed: string[];
+  leftover_byproducts: Record<string, number>;
+  total_energy: number;
+  total_ticks: number;
+  missing_machines: string[];
+}
+
 export interface DashboardSnapshot {
   bots: ConnectedBot[];
   players?: PlayerLiveState[];
@@ -459,5 +551,26 @@ export async function uploadSchematic(name: string, content: string, origin: Blo
 
 export async function triggerSync(): Promise<{ uploaded: string[]; downloaded: string[]; conflicts: string[] }> {
   const res = await fetch('/api/sync/trigger', { method: 'POST' });
+  return res.json();
+}
+
+export async function fetchLearning(): Promise<LearningSnapshotDto> {
+  const res = await fetch('/api/learning');
+  if (!res.ok) throw new Error(`HTTP ${res.status}`);
+  return res.json();
+}
+
+export async function fetchModpack(q = ''): Promise<ModpackOverviewDto> {
+  const qs = q ? `?q=${encodeURIComponent(q)}` : '';
+  const res = await fetch(`/api/modpack${qs}`);
+  if (!res.ok) throw new Error(`HTTP ${res.status}`);
+  return res.json();
+}
+
+export async function fetchModpackPlan(item: string, qty = 1): Promise<CraftPlanDto> {
+  const res = await fetch(
+    `/api/modpack/plan?item=${encodeURIComponent(item)}&qty=${encodeURIComponent(String(qty))}`,
+  );
+  if (!res.ok) throw new Error(`HTTP ${res.status}`);
   return res.json();
 }

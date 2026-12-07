@@ -81,6 +81,15 @@ project(':plugins:paper') {
     }
 }
 
+project(':loader:fabric') {
+    repositories {
+        maven { url = 'https://maven.fabricmc.net/' }
+    }
+    dependencies {
+        compileOnly 'net.fabricmc:fabric-loader:0.16.14'
+    }
+}
+
 project(':plugins:folia') {
     repositories {
         maven { url = 'https://repo.papermc.io/repository/maven-public/' }

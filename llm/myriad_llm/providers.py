@@ -196,7 +196,7 @@ class RuleAugmentedLocalFallback(LLMProvider):
             if any(k in cl for k in ("stop", "cancel", "stand down", "wait here", "nevermind", "halt")):
                 steps.append(ProceduralStep(action="stop", target=req.sender))
                 primary_intent = "StopTask"
-            elif any(k in cl for k in ("come here", "come to me", "over here", "come over", "head to me")):
+            elif any(k in cl for k in ("come here", "come to me", "over here", "come over", "head to me", "fly to me", "fly here", "glide to me")):
                 steps.append(ProceduralStep(action="move_to_player", target=req.sender))
                 primary_intent = "ComeToPlayer"
             elif any(k in cl for k in ("follow", "stay with me", "walk with me")):
@@ -205,7 +205,7 @@ class RuleAugmentedLocalFallback(LLMProvider):
             elif any(k in cl for k in ("guard", "protect", "watch my back")):
                 steps.append(ProceduralStep(action="guard", target=req.sender))
                 primary_intent = "GuardPlayer"
-            elif coords is not None and any(k in cl for k in ("go ", "walk", "move", "head", "run", "travel", "x")):
+            elif coords is not None and any(k in cl for k in ("go ", "walk", "move", "head", "run", "travel", "fly", "glide", "soar", "elytra", "wings", "rocket", "x")):
                 steps.append(ProceduralStep(action="move_to", x=coords[0], y=coords[1], z=coords[2]))
                 primary_intent = "GoToCoords"
             elif any(k in cl for k in ("bag", "pockets", "inv full", "inventory is full", "grab my loot", "pick up")):
@@ -251,7 +251,7 @@ class RuleAugmentedLocalFallback(LLMProvider):
         if steps:
             step_desc = ", ".join(
                 f"walk over to you" if s.action == "move_to_player"
-                else f"walk to ({s.x:.0f}, {s.y:.0f}, {s.z:.0f})" if s.action == "move_to" and s.x is not None
+                else f"{'fly' if any(k in low for k in ('fly', 'glide', 'elytra', 'soar')) else 'walk'} to ({s.x:.0f}, {s.y:.0f}, {s.z:.0f})" if s.action == "move_to" and s.x is not None
                 else f"follow right behind {s.target or 'you'}" if s.action == "follow"
                 else f"keep watch for mobs" if s.action in ("guard", "attack_hostiles")
                 else f"gather {s.qty or 4}x {(s.item or 'resources').split(':')[-1].replace('_', ' ')}" if s.action == "gather_block"
@@ -282,10 +282,17 @@ class RuleAugmentedLocalFallback(LLMProvider):
             )
 
         # Conversational / Status / Question handling (NEVER fake CraftItem!)
+        learning_info = ctx.get("learning") or {}
+        trail_cnt = int(learning_info.get("learned_trails") or 0)
+        recipe_cnt = int(ctx.get("recipe_count") or 0)
+        inv_items = bot_info.get("inventory") or []
+        inv_preview = ", ".join(inv_items[:2]) if inv_items else "survival gear"
+        learn_hint = f" ({trail_cnt} player trail nodes & {recipe_cnt} recipes learned)" if (trail_cnt or recipe_cnt) else ""
+
         if any(k in low for k in ("where are you", "coords", "position", "location")):
             loc_variants = [
-                f"I'm over at ({b_x:.0f}, {b_y:.0f}, {b_z:.0f}) — {b_task}.",
-                f"Currently around X={b_x:.0f}, Y={b_y:.0f}, Z={b_z:.0f} ({b_task}).",
+                f"I'm over at ({b_x:.0f}, {b_y:.0f}, {b_z:.0f}) — {b_task}. Carrying {inv_preview}.",
+                f"Currently around X={b_x:.0f}, Y={b_y:.0f}, Z={b_z:.0f} ({b_task}){learn_hint}.",
             ]
             reply = loc_variants[idx % len(loc_variants)]
             steps.append(ProceduralStep(action="look_at", target=req.sender))
@@ -296,9 +303,9 @@ class RuleAugmentedLocalFallback(LLMProvider):
             near_str = ", ".join(nearby[:3]) if nearby else "open terrain"
             day_str = "Daylight looks clear" if is_day else "Getting dark out here, staying sharp"
             variants = [
-                f"Doing great! Hanging near ({b_x:.0f}, {b_y:.0f}, {b_z:.0f}), HP {hp:.0f}/20, food {food}/20 — currently {b_task}.",
-                f"All good on my end ({b_task}). {day_str}, spotting {near_str} nearby.",
-                f"Feeling solid at ({b_x:.0f}, {b_y:.0f}, {b_z:.0f})! Ready whenever you want me to gather wood, mine, explore, or follow you.",
+                f"Doing great! Near ({b_x:.0f}, {b_y:.0f}, {b_z:.0f}), HP {hp:.0f}/20, food {food}/20, carrying {inv_preview} — {b_task}.",
+                f"All good on my end ({b_task}). {day_str}, spotting {near_str} nearby{learn_hint}.",
+                f"Feeling solid at ({b_x:.0f}, {b_y:.0f}, {b_z:.0f}) with {inv_preview}! Ready to fly, gather wood, mine, or follow you.",
             ]
             reply = variants[idx % len(variants)]
             steps.append(ProceduralStep(action="look_at", target=req.sender))
@@ -310,26 +317,25 @@ class RuleAugmentedLocalFallback(LLMProvider):
                 else ""
             )
             greetings = [
-                f"Hey {req.sender}! Ready to roll out whenever you need a hand.{p_hint}",
-                f"Yo {req.sender}, what's the move? Want me to grab some wood, scout ahead, or follow you?",
-                f"Hey there! Just finished checking camp at ({b_x:.0f}, {b_y:.0f}, {b_z:.0f}) — good to see you!",
+                f"Hey {req.sender}! Ready to roll out with {inv_preview} whenever you need a hand.{p_hint}",
+                f"Yo {req.sender}, what's the move? Want me to grab supplies, craft from our {recipe_cnt} known recipes, or fly out?",
+                f"Hey there! Just finished checking camp at ({b_x:.0f}, {b_y:.0f}, {b_z:.0f}){learn_hint} — good to see you!",
             ]
             reply = greetings[idx % len(greetings)]
             steps.append(ProceduralStep(action="look_at", target=req.sender))
         elif any(k in low for k in ("thanks", "thank you", "ty", "nice", "good job", "gg", "awesome", "cool")):
             thanks_replies = [
                 f"Anytime, {req.sender}! Always happy to pitch in.",
-                "Teamwork makes survival easy — holler if you need more supplies!",
+                f"Teamwork makes survival easy — holler if you need gear from camp{learn_hint}!",
                 "You got it! Keeping the community running smooth.",
             ]
             reply = thanks_replies[idx % len(thanks_replies)]
         else:
-            # Helpful, natural fallback acknowledging the actual text
             near_hint = f" (seeing {', '.join(nearby[:2])} around me)" if nearby else ""
             casual = [
-                f"Hear you loud and clear, {req.sender}! Want me to come over, gather resources, craft gear, or scout around{near_hint}?",
-                f"I'm at ({b_x:.0f}, {b_y:.0f}, {b_z:.0f}) and listening — tell me where to go or what we should build next!",
-                f"Good call, {req.sender}. Just say something like 'come here', 'chop 6 oak logs', 'follow me', or give coordinates!",
+                f"Hear you loud and clear, {req.sender}! Want me to fly over, gather resources, craft gear, or scout around{near_hint}?",
+                f"I'm at ({b_x:.0f}, {b_y:.0f}, {b_z:.0f}) carrying {inv_preview}{learn_hint} — tell me where to go or what to build next!",
+                f"Good call, {req.sender}. Say things like 'come here', 'fly to 80 75 -80', 'chop 6 oak logs', or 'follow me'!",
             ]
             reply = casual[idx % len(casual)]
 

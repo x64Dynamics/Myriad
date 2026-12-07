@@ -5,6 +5,7 @@ pub mod domains;
 pub mod engine;
 pub mod executor;
 pub mod htn;
+pub mod learning;
 pub mod locks;
 pub mod memory;
 pub mod modpack;

@@ -1,0 +1,21 @@
+package dev.myriad;
+
+import static org.junit.jupiter.api.Assertions.*;
+
+import dev.myriad.wire.WireTypes;
+import org.junit.jupiter.api.Test;
+
+public class VersionAdapterTest {
+    @Test
+    public void mapsLegacyNumericBlocksAndGtnhRecipes() {
+        VersionAdapter a = new VersionAdapter();
+        WireTypes.PaletteEntry ore = a.mapLegacyBlock(56, 0);
+        assertEquals("minecraft:diamond_ore", ore.blockId);
+        assertTrue((ore.traits & WireTypes.BlockTraits.ORE_FORTUNE) != 0);
+
+        WireTypes.RecipeEntryWire r = a.mapGtnhRecipe(
+                "gt:plate", "gt:bender", "gt:steel_ingot", 1, "gt:program_1", "gt:steel_plate", 1, 24, 60);
+        assertEquals("gt:bender", r.machineType);
+        assertEquals(24L, r.energyPerTick);
+    }
+}

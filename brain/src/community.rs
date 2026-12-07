@@ -348,21 +348,22 @@ pub fn generate_casual_conversation_candidates(
 
     vec![
         format!(
-            "[{}] Copy that, {}. I'm at ({:.0}, {:.0}, {:.0}) ({}) — try telling me where to go or what to gather!",
+            "[{}] Copy that, {}. At ({:.0}, {:.0}, {:.0}) [HP {:.0}/20, {}] — give me coordinates, a resource to mine/craft, or say 'fly to X Y Z'!",
             bot_name,
             sender,
             bot_pos.0,
             bot_pos.1,
             bot_pos.2,
+            health,
             task.unwrap_or("ready")
         ),
         format!(
-            "[{}] Listening, {}! Right now I'm spotting {} around here. Want me to come over or chop some trees?",
-            bot_name, sender, near_phrase
+            "[{}] Listening, {}! Spotting {} near ({:.0}, {:.0}, {:.0}) (food {}/20). Need timber, stone, crafting, or an escort?",
+            bot_name, sender, near_phrase, bot_pos.0, bot_pos.1, bot_pos.2, food
         ),
         format!(
-            "[{}] Gotcha, {} — I can walk to coordinates, follow you, mine ores/logs, craft gear, or clear mobs!",
-            bot_name, sender
+            "[{}] Gotcha, {} — {} around here ({} role). Say 'come here', 'chop oak logs', 'craft iron pickaxe', or give flight coords!",
+            bot_name, sender, near_phrase, role
         ),
     ]
 }
@@ -376,18 +377,18 @@ pub fn generate_ambient_banter_candidates(
 ) -> Vec<String> {
     let near_item = nearby_summary
         .first()
-        .map(|(id, _)| id.split(':').next_back().unwrap_or(id).replace('_', " "))
-        .unwrap_or_else(|| "clear terrain".to_string());
+        .map(|(id, cnt)| format!("{} ({}x)", id.split(':').next_back().unwrap_or(id).replace('_', " "), cnt))
+        .unwrap_or_else(|| "open terrain".to_string());
     let mate = teammate.unwrap_or("everyone");
     if !is_day {
         return vec![
-            format!("[{}] Sun's down — keeping torches ready and watching for mobs around camp.", bot_name),
-            format!("[{}] Looks dark out here, {}. Staying close and alert.", bot_name, mate),
+            format!("[{}] Sun's down — keeping torches handy while watching {} near camp.", bot_name, near_item),
+            format!("[{}] Dusk settling over camp, {}. Keeping an eye out as {} for mobs.", bot_name, mate, role),
         ];
     }
     vec![
-        format!("[{}] Spotting plenty of {} nearby — good spot for gathering.", bot_name, near_item),
-        format!("[{}] Checking perimeter as {} — all clear around camp, {}.", bot_name, role, mate),
-        format!("[{}] Stretched the legs scouting the ridge near {}, everything looks peaceful.", bot_name, near_item),
+        format!("[{}] Telemetry check: spotting {} around our sector if anyone needs extra supplies.", bot_name, near_item),
+        format!("[{}] Perimeter clear from {} perspective — checking trails near {}.", bot_name, role, mate),
+        format!("[{}] Noted clusters of {} while patrolling the ridge.", bot_name, near_item),
     ]
 }

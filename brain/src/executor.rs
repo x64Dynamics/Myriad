@@ -1,7 +1,7 @@
 use crate::cnp::ContractStatus;
 use crate::domains::combat::{decide_combat_action, CombatDecision};
 use crate::engine::BrainEngine;
-use crate::htn::compute_resilient_waypoints;
+use crate::htn::{build_bot_nav_capabilities, compute_resilient_waypoints_with_caps};
 use myriad_wire::WireMessage;
 use std::collections::HashMap;
 use std::sync::Arc;
@@ -65,14 +65,14 @@ pub fn spawn_executor_loop(engine: Arc<BrainEngine>) -> tokio::task::JoinHandle<
 
                     if stuck_ticks == 12 {
                         if let Some(goal_wp) = bot.active_waypoints.last() {
-                            let replan = compute_resilient_waypoints(
+                            let caps = build_bot_nav_capabilities(bot, BrainEngine::now_ms());
+                            let replan = compute_resilient_waypoints_with_caps(
                                 &engine.world,
                                 &bot.dimension,
-                                &bot.bot_id,
                                 bot.pos,
                                 goal_wp.pos,
                                 2,
-                                BrainEngine::now_ms(),
+                                &caps,
                             );
                             if !replan.is_empty() {
                                 if let Some(tx) = engine.bot_senders.get(&bot.bot_name) {

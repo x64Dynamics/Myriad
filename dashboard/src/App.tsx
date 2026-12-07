@@ -1,16 +1,14 @@
 import React, { useCallback, useEffect, useState } from 'react';
-import { DashboardSnapshot, fetchStatus, sendCommand } from './api/client';
-import { BidChatConsole } from './components/BidChatConsole';
-import { BotSettingsDeck } from './components/BotSettingsDeck';
-import { BotSquadPanel } from './components/BotSquadPanel';
-import { LiveMap2D } from './components/LiveMap2D';
-import { LiveStreamStudio } from './components/LiveStreamStudio';
-import { StorageExplorer } from './components/StorageExplorer';
-import { StrategyFactoryView } from './components/StrategyFactoryView';
-import { WorldServerLanHub } from './components/WorldServerLanHub';
-import { ZoneAndSyncPanel } from './components/ZoneAndSyncPanel';
-
-type Tab = 'overview' | 'streams' | 'worlds' | 'settings' | 'storage' | 'strategies' | 'zones';
+import { DashboardSnapshot, fetchStatus } from './api/client';
+import { AgentsView } from './components/AgentsView';
+import { ChatView } from './components/ChatView';
+import { LearningView } from './components/LearningView';
+import { ModpackView } from './components/ModpackView';
+import { OverviewView } from './components/OverviewView';
+import { SettingsView } from './components/SettingsView';
+import { NavItem, NavViewId, Sidebar } from './components/Sidebar';
+import { StorageView } from './components/StorageView';
+import { VisionView } from './components/VisionView';
 
 const EMPTY_SNAPSHOT: DashboardSnapshot = {
   bots: [],
@@ -29,12 +27,46 @@ const EMPTY_SNAPSHOT: DashboardSnapshot = {
   pending_approvals: [],
 };
 
+const VIEW_META: Record<NavViewId, { title: string; sub: string }> = {
+  overview: {
+    title: 'Overview',
+    sub: 'World trajectory radar, active HTN goals, and safety gates.',
+  },
+  agents: {
+    title: 'Agents',
+    sub: 'Deploy workers, inspect vitals, adjust roles, and view read-only inventory.',
+  },
+  chat: {
+    title: 'Command & Chat',
+    sub: 'Direct autonomous teammates in natural language and monitor Contract Net bids.',
+  },
+  vision: {
+    title: 'Vision',
+    sub: 'Live 3D OpenGL offscreen camera feeds and multi-agent perspective wall.',
+  },
+  learning: {
+    title: 'Learning',
+    sub: 'Induced player workflow macros, trail weights, and spatial mistake penalties.',
+  },
+  modpack: {
+    title: 'Modpack',
+    sub: 'Multi-step dependency solver, ingested recipes, and production strategy rankings.',
+  },
+  storage: {
+    title: 'Storage & Zones',
+    sub: 'Indexed container network, stock targets, protected zones, and sync.',
+  },
+  settings: {
+    title: 'Settings',
+    sub: 'AI companion backend configuration and Minecraft world/LAN session hub.',
+  },
+};
+
 export const App: React.FC = () => {
-  const [tab, setTab] = useState<Tab>('overview');
+  const [view, setView] = useState<NavViewId>('overview');
   const [snapshot, setSnapshot] = useState<DashboardSnapshot>(EMPTY_SNAPSHOT);
   const [wsConnected, setWsConnected] = useState(false);
-  const [selectedKvmBot, setSelectedKvmBot] = useState<string | null>(null);
-  const [quickCmd, setQuickCmd] = useState('');
+  const [selectedBot, setSelectedBot] = useState<string | null>(null);
 
   const refresh = useCallback(async () => {
     try {
@@ -46,7 +78,7 @@ export const App: React.FC = () => {
   }, []);
 
   useEffect(() => {
-    refresh();
+    void refresh();
     const proto = window.location.protocol === 'https:' ? 'wss:' : 'ws:';
     let ws: WebSocket | null = null;
     try {
@@ -70,191 +102,99 @@ export const App: React.FC = () => {
     (b) => b.body_kind !== 'HumanClient' && b.body_kind !== 'ServerPlugin',
   );
   const onlinePlayers = snapshot.players ?? [];
-  const env = snapshot.world_env ?? { world_time: 1000, is_day: true, raining: false };
   const pendingApprovals = (snapshot.pending_approvals ?? []).filter((a) => a.status === 'pending').length;
 
-  const submitQuick = async (e: React.FormEvent) => {
-    e.preventDefault();
-    const txt = quickCmd.trim();
-    if (!txt) return;
-    setQuickCmd('');
-    await sendCommand(txt);
-    refresh();
-  };
+  const navItems: NavItem[] = [
+    { id: 'overview', label: 'Overview', badge: pendingApprovals },
+    { id: 'agents', label: 'Agents', badge: activeWorkers.length },
+    { id: 'chat', label: 'Command & Chat', badge: snapshot.chat.length },
+    { id: 'vision', label: 'Vision' },
+    { id: 'learning', label: 'Learning' },
+    { id: 'modpack', label: 'Modpack', badge: snapshot.recipe_count },
+    { id: 'storage', label: 'Storage & Zones', badge: snapshot.storage.length },
+    { id: 'settings', label: 'Settings' },
+  ];
+
+  const meta = VIEW_META[view];
+  const env = snapshot.world_env ?? { world_time: 1000, is_day: true, raining: false };
 
   return (
     <div className="app-shell">
-      <header className="topbar">
-        <div className="topbar-row">
-          <div className="brand-block">
-            <div className="brand-badge">
-              <svg width="24" height="24" viewBox="0 0 24 24" aria-hidden="true">
-                <defs>
-                  <linearGradient id="myrLogo" x1="0" y1="0" x2="1" y2="1">
-                    <stop offset="0%" stopColor="#38bdf8" />
-                    <stop offset="100%" stopColor="#10b981" />
-                  </linearGradient>
-                </defs>
-                <rect x="2" y="2" width="20" height="20" rx="5" fill="url(#myrLogo)" fillOpacity="0.18" stroke="url(#myrLogo)" strokeWidth="1.5" />
-                <path d="M6 17V7l6 5 6-5v10" fill="none" stroke="url(#myrLogo)" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" />
-              </svg>
-              <span className="brand-title">MYRIAD</span>
-            </div>
+      <Sidebar
+        activeView={view}
+        onSelectView={setView}
+        wsConnected={wsConnected}
+        items={navItems}
+        onlineBots={activeWorkers.length}
+        onlinePlayers={onlinePlayers.length}
+      />
 
-            <div className="metrics-strip">
-              <span className="metric-item">
-                <span className={`live-pulse ${wsConnected ? '' : 'amber'}`} />
-                <span className={`metric-value ${wsConnected ? 'online' : 'amber'}`}>
-                  {wsConnected ? 'Live' : 'Polling'}
-                </span>
-              </span>
-              <span className="metric-item">
-                Agents <span className="metric-value sky">{activeWorkers.length}</span>
-              </span>
-              <span className="metric-item">
-                Players <span className="metric-value">{onlinePlayers.length}</span>
-              </span>
-              <span className="metric-item">
-                {env.is_day ? '☀ Day' : '☾ Night'}
-                {env.raining ? ' · ☂ Rain' : ''}
-              </span>
-              <span className="metric-item">
-                Chunks <span className="metric-value">{snapshot.loaded_sections}</span>
-              </span>
-              {snapshot.ai_config && (
-                <button
-                  type="button"
-                  className="metric-item clickable"
-                  onClick={() => setTab('settings')}
-                  title="Configure AI model or Ollama / OpenAI endpoint"
-                >
-                  AI <span className="metric-value sky">{snapshot.ai_config.backend}</span>
-                </button>
-              )}
-              {pendingApprovals > 0 && (
-                <button
-                  type="button"
-                  className="metric-item clickable"
-                  style={{ borderColor: 'rgba(245, 158, 11, 0.5)' }}
-                  onClick={() => setTab('overview')}
-                >
-                  <span className="metric-value amber">{pendingApprovals} Approval{pendingApprovals > 1 ? 's' : ''}</span>
-                </button>
-              )}
-            </div>
+      <div className="workspace">
+        <header className="workspace-header">
+          <div>
+            <h1>{meta.title}</h1>
+            <p className="workspace-sub">{meta.sub}</p>
           </div>
+          <div className="row">
+            <span className="tag">
+              {env.is_day ? 'Daylight' : 'Nighttime'}
+              {env.raining ? ' · Raining' : ''}
+            </span>
+            <span className="tag sky num">{snapshot.recipe_count} Recipes</span>
+            <span className="tag emerald num">{activeWorkers.length} Bots Active</span>
+          </div>
+        </header>
 
-          <form className="quick-bar" onSubmit={submitQuick}>
-            <input
-              style={{ flex: 1 }}
-              placeholder="Talk or command squad (e.g. 'kyro chop 4 oak logs then craft planks')..."
-              value={quickCmd}
-              onChange={(e) => setQuickCmd(e.target.value)}
-            />
-            <button type="submit" className="primary">
-              Send
-            </button>
-          </form>
-        </div>
-
-        <nav className="nav-tabs">
-          <button className={`tab-btn ${tab === 'overview' ? 'active' : ''}`} onClick={() => setTab('overview')}>
-            Command Center
-          </button>
-          <button className={`tab-btn ${tab === 'streams' ? 'active' : ''}`} onClick={() => setTab('streams')}>
-            Cameras &amp; KVM
-          </button>
-          <button className={`tab-btn ${tab === 'worlds' ? 'active' : ''}`} onClick={() => setTab('worlds')}>
-            Worlds &amp; Servers
-          </button>
-          <button className={`tab-btn ${tab === 'settings' ? 'active' : ''}`} onClick={() => setTab('settings')}>
-            AI &amp; Settings
-          </button>
-          <button className={`tab-btn ${tab === 'storage' ? 'active' : ''}`} onClick={() => setTab('storage')}>
-            Base Storage
-          </button>
-          <button className={`tab-btn ${tab === 'strategies' ? 'active' : ''}`} onClick={() => setTab('strategies')}>
-            Strategies &amp; Stock
-          </button>
-          <button className={`tab-btn ${tab === 'zones' ? 'active' : ''}`} onClick={() => setTab('zones')}>
-            Zones &amp; Sync
-          </button>
-        </nav>
-      </header>
-
-      <div className="page-wrap">
-        {tab === 'overview' && (
-          <main className="main-grid">
-            <div className="stack-col">
-              <LiveMap2D
-                bots={snapshot.bots}
-                players={onlinePlayers}
-                zones={snapshot.zones}
-                storage={snapshot.storage}
-                selectedBot={selectedKvmBot}
-                onSelectBot={setSelectedKvmBot}
-                onRefresh={refresh}
-              />
-              <BidChatConsole
-                chat={snapshot.chat}
-                htnPlans={snapshot.htn_plans ?? []}
-                pendingApprovals={snapshot.pending_approvals ?? []}
-                onCommandSent={refresh}
-              />
-            </div>
-            <BotSquadPanel
-              bots={snapshot.bots}
-              selectedBot={selectedKvmBot}
-              onSelectBot={setSelectedKvmBot}
+        <main className="main-content">
+          {view === 'overview' && (
+            <OverviewView
+              snapshot={snapshot}
+              selectedBot={selectedBot}
+              onSelectBot={setSelectedBot}
               onRefresh={refresh}
-              onOpenKvm={(botName) => {
-                setSelectedKvmBot(botName);
-                setTab('streams');
-              }}
             />
-          </main>
-        )}
-
-        {tab === 'streams' && (
-          <LiveStreamStudio
-            bots={snapshot.bots}
-            selectedBot={selectedKvmBot}
-            onSelectBot={setSelectedKvmBot}
-            onRefresh={refresh}
-          />
-        )}
-
-        {tab === 'worlds' && (
-          <WorldServerLanHub
-            bots={snapshot.bots}
-            lanWorlds={snapshot.lan_worlds ?? []}
-            selectedBot={selectedKvmBot}
-            onSelectBot={setSelectedKvmBot}
-            onRefresh={refresh}
-          />
-        )}
-
-        {tab === 'settings' && (
-          <BotSettingsDeck
-            bots={snapshot.bots}
-            aiConfig={snapshot.ai_config}
-            selectedBot={selectedKvmBot}
-            onSelectBot={setSelectedKvmBot}
-            onRefresh={refresh}
-          />
-        )}
-
-        {tab === 'storage' && <StorageExplorer storage={snapshot.storage} onAction={refresh} />}
-
-        {tab === 'strategies' && (
-          <StrategyFactoryView
-            stockRules={snapshot.stock_rules}
-            recipeCount={snapshot.recipe_count}
-            onRefresh={refresh}
-          />
-        )}
-
-        {tab === 'zones' && <ZoneAndSyncPanel zones={snapshot.zones} onRefresh={refresh} />}
+          )}
+          {view === 'agents' && (
+            <AgentsView
+              bots={snapshot.bots}
+              htnPlans={snapshot.htn_plans ?? []}
+              selectedBot={selectedBot}
+              onSelectBot={setSelectedBot}
+              onRefresh={refresh}
+            />
+          )}
+          {view === 'chat' && (
+            <ChatView
+              chat={snapshot.chat}
+              contracts={snapshot.contracts}
+              onRefresh={refresh}
+            />
+          )}
+          {view === 'vision' && (
+            <VisionView
+              bots={snapshot.bots}
+              selectedBot={selectedBot}
+              onSelectBot={setSelectedBot}
+            />
+          )}
+          {view === 'learning' && <LearningView />}
+          {view === 'modpack' && <ModpackView onRefresh={refresh} />}
+          {view === 'storage' && (
+            <StorageView
+              storage={snapshot.storage}
+              stockRules={snapshot.stock_rules}
+              zones={snapshot.zones}
+              onRefresh={refresh}
+            />
+          )}
+          {view === 'settings' && (
+            <SettingsView
+              bots={snapshot.bots}
+              lanWorlds={snapshot.lan_worlds ?? []}
+              onRefresh={refresh}
+            />
+          )}
+        </main>
       </div>
     </div>
   );

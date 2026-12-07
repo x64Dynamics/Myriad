@@ -1,4 +1,4 @@
 rootProject.name = 'myriad'
 
 includeBuild('mod')
-includeBuild('mod/targets/fabric-1.21.1')
+includeBuild('mod/versions/1.21.1')

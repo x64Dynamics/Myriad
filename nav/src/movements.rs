@@ -347,23 +347,82 @@ pub fn generate_neighbors(
         }
     }
 
-    // 14. Elytra Horizontal Glide Boost
+    // 14. Elytra 3D Aerial Takeoff / Glide / Descent
     if caps.has_elytra_rockets {
-        for &(dx, dz) in &dirs {
-            let glide_dst = pos.offset(dx * 6, 0, dz * 6);
-            if world.is_passable(dim, glide_dst) && world.is_passable(dim, glide_dst.offset(0, 1, 0)) {
-                out.push(MovementEdge {
-                    to_dim: dim.to_string(),
-                    to_pos: glide_dst,
-                    kind: MovementKindWire::ElytraGlide,
-                    cost: 7.5,
-                    look_yaw: yaw_for(dx, dz),
-                    look_pitch: -2.0,
-                    target_face: None,
-                    blocks_to_break: Vec::new(),
-                    blocks_to_place: Vec::new(),
-                });
+        let airborne = !can_stand_at(world, dim, pos);
+        let head_clear = !world.is_solid(dim, pos.offset(0, 1, 0))
+            && !world.is_solid(dim, pos.offset(0, 2, 0))
+            && !world.is_hazard(dim, pos.offset(0, 1, 0))
+            && !world.is_hazard(dim, pos.offset(0, 2, 0));
+        if head_clear {
+            let dirs8 = [
+                (1, 0),
+                (-1, 0),
+                (0, 1),
+                (0, -1),
+                (1, 1),
+                (1, -1),
+                (-1, 1),
+                (-1, -1),
+            ];
+            let profiles: &[(i32, i32, f32, f32, bool)] = &[
+                // (step_xz, dy, cost_mult, pitch, require_airborne_or_open)
+                (3, 2, 1.35, -28.0, false),  // Rocket climb / takeoff
+                (4, 3, 1.35, -28.0, false),  // Extended rocket climb
+                (4, 0, 1.05, -4.0, false),   // Level cruise / open launch
+                (4, -1, 1.05, 8.0, false),   // Shallow glide
+                (3, -2, 1.15, 22.0, airborne), // Steep descent / flare landing
+            ];
+            for &(dx, dz) in &dirs8 {
+                let yaw = yaw_for(dx, dz);
+                for &(step, dy, mult, pitch, need_air) in profiles {
+                    if need_air && !airborne {
+                        continue;
+                    }
+                    let mid = pos.offset((dx * step) / 2, dy / 2, (dz * step) / 2);
+                    let dst = pos.offset(dx * step, dy, dz * step);
+                    if dy >= 2
+                        && (world.is_solid(dim, pos.offset(0, 3, 0))
+                            || world.is_hazard(dim, pos.offset(0, 3, 0)))
+                    {
+                        continue;
+                    }
+                    let mid_ok = world.is_passable(dim, mid)
+                        && world.is_passable(dim, mid.offset(0, 1, 0))
+                        && !world.is_hazard(dim, mid);
+                    let dst_ok = world.is_passable(dim, dst)
+                        && world.is_passable(dim, dst.offset(0, 1, 0))
+                        && !world.is_hazard(dim, dst)
+                        && !world.is_hazard(dim, dst.offset(0, -1, 0));
+                    if !mid_ok || !dst_ok {
+                        continue;
+                    }
+                    // On ground, only allow level glide off a ledge or toward open drop/airspace
+                    if !airborne && dy <= 0 && can_stand_at(world, dim, mid) && can_stand_at(world, dim, dst) {
+                        continue;
+                    }
+                    let horiz = (((dx * step).pow(2) + (dz * step).pow(2)) as f32).sqrt();
+                    let dist3d = (horiz * horiz + (dy as f32).powi(2)).sqrt();
+                    out.push(MovementEdge {
+                        to_dim: dim.to_string(),
+                        to_pos: dst,
+                        kind: MovementKindWire::ElytraGlide,
+                        cost: dist3d * mult,
+                        look_yaw: yaw,
+                        look_pitch: pitch,
+                        target_face: None,
+                        blocks_to_break: Vec::new(),
+                        blocks_to_place: Vec::new(),
+                    });
+                }
             }
+        }
+    }
+
+    for edge in &mut out {
+        if edge.to_dim == dim {
+            edge.cost *= world.trail_cost_multiplier(dim, edge.to_pos);
+            edge.cost += world.spatial_penalty(dim, edge.to_pos, caps.now_ms);
         }
     }
 

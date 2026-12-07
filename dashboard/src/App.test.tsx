@@ -2,41 +2,60 @@ import { describe, it, expect, vi, beforeEach } from 'vitest';
 import React, { act } from 'react';
 import { createRoot } from 'react-dom/client';
 import App from './App';
-import { BidChatConsole } from './components/BidChatConsole';
-import { BotSettingsDeck } from './components/BotSettingsDeck';
-import { BotSquadPanel } from './components/BotSquadPanel';
-import { LiveMap2D } from './components/LiveMap2D';
-import { LiveStreamStudio } from './components/LiveStreamStudio';
-import { StorageExplorer } from './components/StorageExplorer';
-import { StrategyFactoryView } from './components/StrategyFactoryView';
-import { WorldServerLanHub } from './components/WorldServerLanHub';
-import { ZoneAndSyncPanel } from './components/ZoneAndSyncPanel';
 
 const SAMPLE_BOT = {
-  bot_id: 'kingo-1',
-  bot_name: 'Kingo',
-  body_kind: 'FakePlayer',
+  bot_id: 'kyro-1',
+  bot_name: 'Kyro',
+  body_kind: 'ServerFakePlayer',
   mc_version: '1.21.1',
   loader: 'fabric',
   dimension: 'minecraft:overworld',
-  pos: { x: 4.5, y: 64, z: 4.5 },
+  pos: { x: 12.5, y: 74, z: -8.5 },
   yaw: 0,
   pitch: 0,
   health: 20,
   food: 20,
   role: {
-    preset_name: 'all_in_one',
-    weights: { Mining: 0.82, Courier: 0.88 },
+    preset_name: 'scout',
+    weights: { Mining: 0.5, Courier: 0.9 },
     strict_specialist: false,
     interruptible_threshold: 5,
     preferred_loadout: [],
   },
-  active_task: null,
+  active_task: 'Fly to (80, 75, -80)',
   paused: false,
-  slots: [],
-  active_waypoints: [],
+  slots: [
+    { slot: 7, item_id: 'minecraft:elytra', count: 1, max_count: 1, category: 'gear', nested_items: [] },
+    { slot: 8, item_id: 'minecraft:firework_rocket', count: 32, max_count: 64, category: 'gear', nested_items: [] },
+  ],
+  active_waypoints: [{ pos: { x: 80, y: 75, z: -80 } }],
   camera_source: 'opengl_3d',
 };
+
+const FORBIDDEN_MANUAL_LABELS = new Set([
+  'w',
+  'a',
+  's',
+  'd',
+  'jump',
+  'sneak',
+  'sprint',
+  'dig',
+  'place',
+  'release all',
+  'esc',
+]);
+
+function assertNoManualControls(container: HTMLElement) {
+  const buttons = Array.from(container.querySelectorAll('button'));
+  for (const btn of buttons) {
+    const label = (btn.textContent ?? '').trim().toLowerCase();
+    expect(
+      FORBIDDEN_MANUAL_LABELS.has(label),
+      `Unexpected manual game control button found: "${label}"`,
+    ).toBe(false);
+  }
+}
 
 describe('Myriad Dashboard UI', () => {
   beforeEach(() => {
@@ -57,241 +76,254 @@ describe('Myriad Dashboard UI', () => {
       closePath: vi.fn(),
       setLineDash: vi.fn(),
     } as unknown as CanvasRenderingContext2D);
+
     vi.stubGlobal(
       'fetch',
       vi.fn().mockImplementation(async (url: string) => {
-        if (String(url).includes('/api/world/map')) {
+        const s = String(url);
+        if (s.includes('/api/world/map')) {
+          return {
+            ok: true,
+            json: async () => [
+              { x: 12, y: 64, z: -8, block_id: 'minecraft:grass_block', traits: 1 },
+            ],
+          };
+        }
+        if (s.includes('/api/learning')) {
           return {
             ok: true,
             json: async () => ({
-              center_x: 4,
-              center_z: 4,
-              radius: 28,
-              dimension: 'minecraft:overworld',
-              cells: [{ x: 4, z: 4, y: 64, block_id: 'minecraft:grass_block', hazard: false }],
+              total_trails: 42,
+              active_penalties: 2,
+              observations: [
+                {
+                  id: 1,
+                  player_name: 'DevPlayer',
+                  dimension: 'minecraft:overworld',
+                  pos: { x: 10, y: 64, z: -4 },
+                  kind: 'break_block',
+                  detail: 'minecraft:oak_log',
+                  observed_at_ms: 1000,
+                },
+              ],
+              macros: [
+                {
+                  macro_key: 'break_block:oak_log->interact_block:crafting_table',
+                  trigger_context: 'break_block:oak_log',
+                  sequence_json: '[]',
+                  support_count: 5,
+                  updated_at_ms: 1000,
+                },
+              ],
+              failures: [
+                {
+                  id: 1,
+                  bot_name: 'Kyro',
+                  dimension: 'minecraft:overworld',
+                  pos: { x: 24, y: 64, z: 18 },
+                  action_kind: 'navigation',
+                  target_desc: '(30, 64, 18)',
+                  reason: 'waypoint_stalled',
+                  penalty: 28.0,
+                  occurred_at_ms: 1000,
+                },
+              ],
+              landmarks: [
+                {
+                  kind: 'chest',
+                  label: 'Base Storage Chest',
+                  dimension: 'minecraft:overworld',
+                  pos: { x: 2, y: 64, z: 2 },
+                  updated_at_ms: 1000,
+                },
+              ],
             }),
           };
         }
-        if (String(url).includes('/api/ai/config')) {
+        if (s.includes('/api/modpack/plan')) {
+          return {
+            ok: true,
+            json: async () => ({
+              target_item: 'minecraft:wooden_pickaxe',
+              target_qty: 1,
+              steps: [
+                {
+                  recipe_id: 'minecraft:oak_planks',
+                  machine_type: 'crafting_table',
+                  output_item: 'minecraft:oak_planks',
+                  runs: 1,
+                  produced_qty: 4,
+                  inputs_consumed: [['minecraft:oak_log', 1]],
+                  catalysts_required: [],
+                  byproducts: [],
+                  energy_cost: 0,
+                  duration_ticks: 10,
+                },
+              ],
+              raw_materials_needed: { 'minecraft:oak_log': 2 },
+              catalysts_needed: [],
+              leftover_byproducts: {},
+              total_energy: 0,
+              total_ticks: 30,
+              missing_machines: [],
+            }),
+          };
+        }
+        if (s.includes('/api/modpack')) {
+          return {
+            ok: true,
+            json: async () => ({
+              recipe_count: 1420,
+              catalog_count: 1380,
+              quests_count: 0,
+              mods: [{ mod_id: 'minecraft', count: 1420 }],
+              machines: [{ machine: 'crafting_table', count: 1100 }],
+              sample_recipes: [
+                {
+                  recipe_id: 'minecraft:wooden_pickaxe',
+                  machine_type: 'crafting_table',
+                  inputs: [['minecraft:oak_planks', 3], ['minecraft:stick', 2]],
+                  catalysts: [],
+                  outputs: [['minecraft:wooden_pickaxe', 1]],
+                  byproducts: [],
+                  energy_per_tick: 0,
+                  duration_ticks: 10,
+                },
+              ],
+            }),
+          };
+        }
+        if (s.includes('/api/ai/config')) {
           return {
             ok: true,
             json: async () => ({
               backend: 'local_procedural',
               base_url: 'http://127.0.0.1:11434',
               model: 'qwen2.5:3b',
+              api_key_configured: false,
               autonomy_enabled: true,
-              ambient_chatter_secs: 60,
-              proactive_help: true,
-              configured_key: false,
-              sidecar_url: 'http://127.0.0.1:8090',
+              chatter_mode: 'natural',
+              sidecar_connected: false,
             }),
           };
         }
-        if (String(url).includes('/api/strategies')) {
+        if (s.includes('/api/strategies')) {
           return {
             ok: true,
             json: async () => [
               {
-                strategy: { id: 'smelt_raw', name: 'Smelt Raw Ore' },
+                strategy: {
+                  id: 'smelt_raw',
+                  name: 'Vanilla Blast Smelt',
+                  kind: 'furnace',
+                  setup_minutes: 1,
+                  yield_per_minute: 12,
+                  power_fe_tick: 0,
+                  risk_score: 0.1,
+                },
                 eligible: true,
-                ineligible_reason: '',
+                ineligible_reason: null,
+                overall_score: 0.91,
                 estimated_total_minutes: 1.5,
-                overall_score: 0.92,
+                summary: 'Ready',
               },
             ],
+          };
+        }
+        if (s.includes('/api/bots/')) {
+          return {
+            ok: true,
+            json: async () => ({
+              gui: {},
+              settings: {},
+              session: { in_world: true },
+              worlds: {},
+              lan_worlds: {},
+              last_result: {},
+              updated_at_ms: 1000,
+            }),
           };
         }
         return {
           ok: true,
           json: async () => ({
             bots: [SAMPLE_BOT],
-            players: [
-              {
-                uuid: 'dev-uuid',
-                name: 'DevPlayer',
-                dimension: 'minecraft:overworld',
-                pos: { x: 12, y: 64, z: 8 },
-                yaw: 45,
-                pitch: 0,
-                health: 20,
-                food: 20,
-                game_mode: 'survival',
-                updated_at_ms: 1,
-              },
-            ],
-            contracts: [],
-            chat: [{ id: 1, sender: 'Kingo', text: "Heading over now!", kind: 'negotiation', timestamp_ms: 1 }],
+            players: [],
+            world_env: { world_time: 1000, is_day: true, raining: false },
+            contracts: [{ id: 'c-1', title: 'Fly to Ridge', status: 'Assigned', assigned_bot: 'Kyro' }],
+            chat: [{ id: 1, sender: 'Kyro', text: 'Gliding out now!', kind: 'bot', timestamp_ms: 1000 }],
             zones: [],
-            storage: [
-              {
-                container_id: 'c1',
-                container_kind: 'chest',
-                dimension: 'minecraft:overworld',
-                pos: { x: 2, y: 64, z: 2 },
-                label: '[Ores & Metals]',
-                item_id: 'minecraft:iron_ingot',
-                count: 256,
-                category: 'ores_metals',
-                mod_id: 'minecraft',
-              },
-            ],
+            storage: [],
             stock_rules: [],
-            pending_approvals: [],
-            htn_plans: [],
-            recipe_count: 1500,
-            loaded_sections: 16,
+            recipe_count: 1420,
+            loaded_sections: 18,
             autonomy_profile: 'personal_proactive',
-            lan_worlds: [{ motd: 'Local LAN World', address: '127.0.0.1:41234', port: 41234, discovered_at_ms: 1 }],
-            ai_config: {
-              backend: 'local_procedural',
-              base_url: 'http://127.0.0.1:11434',
-              model: 'qwen2.5:3b',
-              autonomy_enabled: true,
-              ambient_chatter_secs: 60,
-              proactive_help: true,
-              configured_key: false,
-              sidecar_url: 'http://127.0.0.1:8090',
-            },
-            gui: { screen_open: true, screen_class: 'TitleScreen', widgets: [], slots: [] },
-            settings: { fov: 70, renderDistance: 8 },
-            session: { in_world: false, lan_port: 0 },
-            worlds: { worlds: [] },
-            lan_worlds_map: { servers: [] },
+            lan_worlds: [],
+            htn_plans: [],
+            pending_approvals: [],
           }),
         };
       }),
     );
   });
 
-  it('renders App shell, navigation tabs, and squad roster', async () => {
+  it('switches across all 8 dedicated views without any manual game control buttons', async () => {
     const container = document.createElement('div');
     document.body.appendChild(container);
     const root = createRoot(container);
+
     await act(async () => {
       root.render(<App />);
     });
-    expect(container.textContent).toContain('MYRIAD');
-    expect(container.textContent).toContain('Command Center');
-    expect(container.textContent).toContain('Cameras & KVM');
-    expect(container.textContent).toContain('Worlds & Servers');
-    expect(container.textContent).toContain('AI & Settings');
-    expect(container.textContent).toContain('Base Storage');
-    expect(container.textContent).toContain('Strategies & Stock');
-    expect(container.textContent).toContain('Zones & Sync');
-    root.unmount();
-    container.remove();
-  });
-
-  it('renders LiveMap2D, BotSquadPanel, BidChatConsole, and StorageExplorer', async () => {
-    const container = document.createElement('div');
-    document.body.appendChild(container);
-    const root = createRoot(container);
     await act(async () => {
-      root.render(
-        <div>
-          <LiveMap2D
-            bots={[SAMPLE_BOT]}
-            players={[]}
-            zones={[]}
-            storage={[]}
-            selectedBot="Kingo"
-          />
-          <BotSquadPanel bots={[SAMPLE_BOT]} selectedBot="Kingo" onRefresh={() => {}} />
-          <BidChatConsole
-            chat={[{ id: 1, sender: 'Kyro', text: 'Chopping oak logs near the ridge', kind: 'negotiation', timestamp_ms: 1 }]}
-            pendingApprovals={[
-              {
-                approval_id: 'apr-99',
-                requester: 'Player',
-                action_summary: 'Craft 1x minecraft:nether_star',
-                item_id: 'minecraft:nether_star',
-                qty: 1,
-                status: 'pending',
-                created_at_ms: 1,
-              },
-            ]}
-            htnPlans={[
-              {
-                plan_id: 'htn-c1',
-                contract_id: 'c-1',
-                title: 'Collect dropped loot from Player',
-                bot_name: 'Kingo',
-                dimension: 'minecraft:overworld',
-                current_step: 1,
-                status: 'running',
-                detour_injected: false,
-                updated_at_ms: 1,
-                steps: [
-                  { label: 'Navigate to Player', status: 'Completed' },
-                  { label: 'Check Overflow & Collect Drops', status: 'Running' },
-                ],
-              },
-            ]}
-            onCommandSent={() => {}}
-          />
-          <StorageExplorer
-            storage={[
-              {
-                container_id: 'c1',
-                container_kind: 'chest',
-                dimension: 'minecraft:overworld',
-                pos: { x: 2, y: 64, z: 2 },
-                label: '[Ores]',
-                item_id: 'minecraft:iron_ingot',
-                count: 128,
-                category: 'ores_metals',
-                mod_id: 'minecraft',
-              },
-            ]}
-            onAction={() => {}}
-          />
-        </div>,
-      );
+      await new Promise((r) => setTimeout(r, 20));
     });
-    expect(container.textContent).toContain('Tactical 2D World Map');
-    expect(container.textContent).toContain('Community Roster');
-    expect(container.textContent).toContain('Kingo');
-    expect(container.textContent).toContain('Chopping oak logs near the ridge');
-    expect(container.textContent).toContain('Safety Approval #apr-99');
-    expect(container.textContent).toContain('Approve');
-    expect(container.textContent).toContain('HTN [Kingo]: Collect dropped loot from Player');
-    expect(container.textContent).toContain('minecraft:iron_ingot');
-    expect(container.textContent).toContain('Fetch 32');
-    root.unmount();
-    container.remove();
-  });
 
-  it('renders LiveStreamStudio, WorldServerLanHub, BotSettingsDeck, StrategyFactoryView, and ZoneAndSyncPanel', async () => {
-    const container = document.createElement('div');
-    document.body.appendChild(container);
-    const root = createRoot(container);
+    expect(container.textContent).toContain('Live World & Trajectory Radar');
+    assertNoManualControls(container);
+
+    const navLabels = [
+      'Agents',
+      'Command & Chat',
+      'Vision',
+      'Learning',
+      'Modpack',
+      'Storage & Zones',
+      'Settings',
+    ];
+
+    for (const label of navLabels) {
+      const btn = Array.from(container.querySelectorAll('nav button')).find((b) =>
+        (b.textContent ?? '').includes(label),
+      ) as HTMLButtonElement | undefined;
+      expect(btn, `Sidebar button "${label}" should exist`).toBeTruthy();
+
+      await act(async () => {
+        btn?.click();
+      });
+      await act(async () => {
+        await new Promise((r) => setTimeout(r, 20));
+      });
+
+      assertNoManualControls(container);
+
+      if (label === 'Agents') {
+        expect(container.textContent).toContain('Elytra + Rockets Ready');
+      } else if (label === 'Learning') {
+        expect(container.textContent).toContain('break_block:oak_log->interact_block:crafting_table');
+        expect(container.textContent).toContain('waypoint_stalled');
+      } else if (label === 'Modpack') {
+        expect(container.textContent).toContain('Dependency Tree & Recipe Planner');
+        expect(container.textContent).toContain('minecraft:oak_planks');
+      } else if (label === 'Vision') {
+        expect(container.textContent).toContain('First Person');
+        expect(container.textContent).toContain('Third Person');
+      }
+    }
+
     await act(async () => {
-      root.render(
-        <div>
-          <LiveStreamStudio bots={[SAMPLE_BOT]} selectedBot="Kingo" onSelectBot={() => {}} onRefresh={() => {}} />
-          <WorldServerLanHub
-            bots={[SAMPLE_BOT]}
-            lanWorlds={[{ motd: 'Local LAN World', address: '127.0.0.1:41234', port: 41234, discovered_at_ms: 1 }]}
-            selectedBot="Kingo"
-            onSelectBot={() => {}}
-            onRefresh={() => {}}
-          />
-          <BotSettingsDeck bots={[SAMPLE_BOT]} selectedBot="Kingo" onSelectBot={() => {}} />
-          <StrategyFactoryView stockRules={[]} recipeCount={1500} onRefresh={() => {}} />
-          <ZoneAndSyncPanel zones={[]} onRefresh={() => {}} />
-        </div>,
-      );
+      root.unmount();
     });
-    expect(container.textContent).toContain('Multi-Cam Live Wall');
-    expect(container.textContent).toContain('Live KVM Viewport: Kingo');
-    expect(container.textContent).toContain('Open World to LAN');
-    expect(container.textContent).toContain('Spawn In-World FakePlayer');
-    expect(container.textContent).toContain('AI Model & Community Behavior');
-    expect(container.textContent).toContain('Minecraft Client & Bot Settings');
-    expect(container.textContent).toContain('Headless No-Render Mixin');
-    expect(container.textContent).toContain('Multi-Strategy Evaluator');
-    expect(container.textContent).toContain('Zones & Safety Boundaries');
-    root.unmount();
     container.remove();
   });
 });

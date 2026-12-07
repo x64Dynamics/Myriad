@@ -5,7 +5,6 @@ include ':versions:1.7.10'
 include ':versions:1.12.2'
 include ':versions:1.16.5'
 include ':versions:1.20.1'
-include ':versions:1.21.1'
 include ':loader:fabric'
 include ':loader:forge'
 include ':loader:neoforge'
@@ -18,7 +17,6 @@ project(':versions:1.7.10').projectDir = file('versions/1.7.10')
 project(':versions:1.12.2').projectDir = file('versions/1.12.2')
 project(':versions:1.16.5').projectDir = file('versions/1.16.5')
 project(':versions:1.20.1').projectDir = file('versions/1.20.1')
-project(':versions:1.21.1').projectDir = file('versions/1.21.1')
 project(':loader:fabric').projectDir = file('loader/fabric')
 project(':loader:forge').projectDir = file('loader/forge')
 project(':loader:neoforge').projectDir = file('loader/neoforge')

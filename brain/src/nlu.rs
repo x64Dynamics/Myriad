@@ -97,11 +97,21 @@ impl OfflineNlu {
     }
 
     pub fn register_registry_items(&mut self, entries: &[(String, String)]) {
-        for (id, _) in entries {
+        for (id, display) in entries {
             let short = id.split(':').nth(1).unwrap_or(id).replace(['_', '.'], " ");
-            if !self.known_items.iter().any(|(k, _)| k == id) {
-                self.known_items
-                    .push((id.clone(), vec![short, id.clone()]));
+            let disp_low = display.trim().to_ascii_lowercase();
+            let mut aliases = vec![short, id.to_ascii_lowercase()];
+            if !disp_low.is_empty() && !aliases.contains(&disp_low) {
+                aliases.push(disp_low);
+            }
+            if let Some(existing) = self.known_items.iter_mut().find(|(k, _)| k == id) {
+                for a in aliases {
+                    if !existing.1.contains(&a) {
+                        existing.1.push(a);
+                    }
+                }
+            } else {
+                self.known_items.push((id.clone(), aliases));
             }
         }
     }
@@ -351,6 +361,9 @@ impl OfflineNlu {
             || cleaned.contains("over here")
             || cleaned.contains("come over")
             || cleaned.contains("get over here")
+            || cleaned.contains("fly to me")
+            || cleaned.contains("fly here")
+            || cleaned.contains("glide to me")
             || cleaned == "come"
         {
             return ParsedIntent {
@@ -368,6 +381,12 @@ impl OfflineNlu {
                 || cleaned.contains("move")
                 || cleaned.contains("run")
                 || cleaned.contains("travel")
+                || cleaned.contains("fly")
+                || cleaned.contains("glide")
+                || cleaned.contains("soar")
+                || cleaned.contains("elytra")
+                || cleaned.contains("wings")
+                || cleaned.contains("rocket")
             {
                 return ParsedIntent {
                     intent: IntentKind::GoToCoords {

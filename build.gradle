@@ -1,49 +1,49 @@
-def fabricBuild = gradle.includedBuilds.find { it.projectDir.name == 'fabric-1.21.1' }
+def v1211Build = gradle.includedBuilds.find { it.projectDir.name == '1.21.1' }
 def modBuild = gradle.includedBuilds.find { it.projectDir.name == 'mod' }
 
 tasks.register('runClient') {
     group = 'myriad'
     description = '1-Click Dev Stack: Fabric 1.21.1 Client + Dedicated Server + Rust Brain + Dashboard + optional LLM.'
-    dependsOn fabricBuild.task(':runClient')
+    dependsOn v1211Build.task(':runClient')
 }
 
 tasks.register('runServer') {
     group = 'myriad'
-    description = 'Runs Fabric 1.21.1 Dedicated Server with MyriadServer coordinator.'
-    dependsOn fabricBuild.task(':runServer')
+    description = 'Runs 1.21.1 Dedicated Server with coordinator.'
+    dependsOn v1211Build.task(':runServer')
 }
 
 tasks.register('runBrain') {
     group = 'myriad'
     description = 'Runs Central Rust Brain (:9400 Wire) + Static Dashboard (:8080).'
-    dependsOn fabricBuild.task(':runBrain')
+    dependsOn v1211Build.task(':runBrain')
 }
 
 tasks.register('runDashboardDev') {
     group = 'myriad'
     description = 'Runs React/Vite Dashboard HMR Dev Server (:5173).'
-    dependsOn fabricBuild.task(':runDashboardDev')
+    dependsOn v1211Build.task(':runDashboardDev')
 }
 
 tasks.register('runProtocolBot') {
     group = 'myriad'
     description = 'Spawns standalone Rust ProtocolBot (ScoutProto) into 127.0.0.1:25565 + Brain.'
-    dependsOn fabricBuild.task(':runProtocolBot')
+    dependsOn v1211Build.task(':runProtocolBot')
 }
 
 tasks.register('verifyMod') {
     group = 'verification'
-    description = 'Assembles Fabric 1.21.1 mod + all multi-loader modules and verifies Java 8 / zero Jar-in-Jar invariants.'
-    dependsOn fabricBuild.task(':assemble')
+    description = 'Assembles 1.21.1 mod + all multi-loader modules and verifies Java 8 / zero Jar-in-Jar invariants.'
+    dependsOn v1211Build.task(':assemble')
     dependsOn modBuild.task(':verifyMod')
 }
 
 tasks.register('check') {
     group = 'verification'
-    description = 'Runs all Gradle Java tests and verification across mod and fabric-1.21.1.'
+    description = 'Runs all Gradle Java tests and verification across mod and versions/1.21.1.'
     dependsOn modBuild.task(':shared:check')
     dependsOn modBuild.task(':loader:forge:check')
     dependsOn modBuild.task(':plugins:folia:check')
     dependsOn modBuild.task(':verifyMod')
-    dependsOn fabricBuild.task(':check')
+    dependsOn v1211Build.task(':check')
 }

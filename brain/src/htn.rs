@@ -80,8 +80,15 @@ impl HtnPlan {
         match &contract.kind {
             ContractKind::MoveTo { pos, label } => {
                 let bp = pos.to_block_pos();
+                let caps = build_bot_nav_capabilities(bot, now_ms);
+                let dist = bot.pos.distance(*pos);
+                let verb = if caps.has_elytra_rockets && dist >= 16.0 {
+                    "Fly"
+                } else {
+                    "Walk"
+                };
                 steps.push(step(
-                    format!("Walk to {}", label),
+                    format!("{} to {}", verb, label),
                     HtnStageKind::NavigateNear { target: bp, radius: 1 },
                 ));
                 if !contract.requester.is_empty() && label == &contract.requester {
@@ -284,6 +291,60 @@ impl HtnPlan {
             updated_at_ms: now_ms,
         }
     }
+
+    pub fn apply_craft_plan(
+        &mut self,
+        craft_plan: &crate::modpack::recipe_graph::CraftPlan,
+        now_ms: u64,
+    ) {
+        if craft_plan.steps.is_empty() && craft_plan.raw_materials_needed.is_empty() {
+            return;
+        }
+        let mut expanded = Vec::new();
+        for (raw_item, raw_qty) in &craft_plan.raw_materials_needed {
+            let low = raw_item.to_ascii_lowercase();
+            let gatherable = low.contains("log")
+                || low.contains("wood")
+                || low.contains("stone")
+                || low.contains("cobble")
+                || low.contains("ore")
+                || low.contains("sand")
+                || low.contains("dirt")
+                || low.contains("coal");
+            if gatherable && *raw_qty > 0 {
+                let short = raw_item.split(':').next_back().unwrap_or(raw_item);
+                expanded.push(step(
+                    format!("Gather {}x {}", raw_qty, short),
+                    HtnStageKind::GatherBlockLoop {
+                        item_query: raw_item.clone(),
+                        target_qty: (*raw_qty).clamp(1, 32),
+                        gathered: 0,
+                        active_block: None,
+                    },
+                ));
+            }
+        }
+        for cs in &craft_plan.steps {
+            let short = cs.output_item.split(':').next_back().unwrap_or(&cs.output_item);
+            expanded.push(step(
+                format!("Craft {}x {}", cs.produced_qty, short),
+                HtnStageKind::CraftItemReal {
+                    item_id: cs.output_item.clone(),
+                    qty: cs.produced_qty.clamp(1, 64),
+                },
+            ));
+        }
+        if !expanded.is_empty() {
+            expanded.push(step(
+                "Announce Completion",
+                HtnStageKind::AnnounceCompletion {
+                    summary: format_completion_reply(&self.bot_name, &self.title, now_ms),
+                },
+            ));
+            self.steps = expanded;
+            self.current_step = 0;
+        }
+    }
 }
 
 fn append_procedural_steps(
@@ -452,16 +513,68 @@ fn step(label: impl Into<String>, kind: HtnStageKind) -> HtnStep {
     }
 }
 
-/// Computes an A* path if terrain is loaded, OR synthesizes an obstacle-aware interpolated direct
-/// waypoint trail so bots begin moving immediately instead of stalling on empty chunk caches.
-pub fn compute_resilient_waypoints(
+pub fn build_bot_nav_capabilities(bot: &ConnectedBotState, now_ms: u64) -> NavCapabilities {
+    let mut has_elytra = false;
+    let mut has_rockets = false;
+    let mut has_jetpack_fuel = false;
+    let mut has_water_bucket = false;
+    let mut throwaway_blocks: u32 = 0;
+    let mut tool_speed: f32 = 4.0;
+
+    for s in &bot.slots {
+        if s.count == 0 {
+            continue;
+        }
+        let id = s.item_id.to_ascii_lowercase();
+        if id.contains("elytra") {
+            has_elytra = true;
+        } else if id.contains("firework_rocket") {
+            has_rockets = true;
+        } else if id.contains("jetpack") {
+            has_jetpack_fuel = true;
+        } else if id.contains("water_bucket") {
+            has_water_bucket = true;
+        } else if matches!(
+            id.as_str(),
+            "minecraft:cobblestone"
+                | "minecraft:dirt"
+                | "minecraft:netherrack"
+                | "minecraft:cobbled_deepslate"
+                | "minecraft:oak_planks"
+                | "minecraft:stone"
+        ) {
+            throwaway_blocks = throwaway_blocks.saturating_add(s.count as u32).min(512);
+        }
+        if id.contains("netherite_pickaxe") || id.contains("diamond_pickaxe") {
+            tool_speed = tool_speed.max(8.0);
+        } else if id.contains("iron_pickaxe") {
+            tool_speed = tool_speed.max(6.0);
+        }
+    }
+
+    NavCapabilities {
+        bot_id: bot.bot_id.clone(),
+        now_ms,
+        tool_speed,
+        has_water_bucket,
+        throwaway_blocks,
+        has_jetpack_fuel,
+        has_elytra_rockets: has_elytra && has_rockets,
+        allow_break: false,
+        allow_place: false,
+        ..Default::default()
+    }
+}
+
+/// Computes an A* path if terrain is loaded, OR synthesizes an obstacle-aware interpolated
+/// 3D Elytra glide / ground waypoint trail so bots begin moving immediately instead of stalling.
+pub fn compute_resilient_waypoints_with_caps(
     world: &VoxelWorldCache,
     dim: &str,
-    bot_id: &str,
     from: Vec3d,
     target: BlockPos,
     radius: i32,
-    now_ms: u64,
+    caps: &NavCapabilities,
 ) -> Vec<WaypointNode> {
     let start_raw = from.to_block_pos();
     let start_y = find_surface_y_near(world, dim, start_raw.x, start_raw.y, start_raw.z).unwrap_or(start_raw.y);
@@ -469,23 +582,58 @@ pub fn compute_resilient_waypoints(
     let target_y = find_surface_y_near(world, dim, target.x, target.y, target.z).unwrap_or(target.y);
     let snapped_target = BlockPos::new(target.x, target_y, target.z);
     let goal = GoalNear::new(dim.to_string(), snapped_target, radius);
-    let caps = NavCapabilities {
-        bot_id: bot_id.to_string(),
-        now_ms,
-        allow_break: false,
-        allow_place: false,
-        ..Default::default()
-    };
-    let astar_res = plan_path(world, dim, start_block, &goal, &caps, &NavPlanConfig::default());
+    let astar_res = plan_path(world, dim, start_block, &goal, caps, &NavPlanConfig::default());
     if astar_res.waypoints.len() > 1 {
         return astar_res.waypoints;
     }
 
-    // Fallback when chunks between start & target aren't fully loaded yet:
-    // create 3-block intermediate steps toward target so WaypointFollower drives smoothly & streams new chunks
     let dx = (snapped_target.x as f64 + 0.5) - from.x;
     let dz = (snapped_target.z as f64 + 0.5) - from.z;
     let horiz = (dx * dx + dz * dz).sqrt();
+
+    if horiz >= 16.0 && caps.has_elytra_rockets {
+        let ux = dx / horiz.max(1e-4);
+        let uz = dz / horiz.max(1e-4);
+        let cruise_y = start_y.max(snapped_target.y) + 10;
+        let mut nodes = Vec::new();
+        nodes.push(WaypointNode {
+            pos: BlockPos::new(
+                (from.x + ux * 3.0).round() as i32,
+                start_y + 4,
+                (from.z + uz * 3.0).round() as i32,
+            ),
+            movement_kind: MovementKindWire::ElytraGlide,
+            look_yaw: 0.0,
+            look_pitch: -30.0,
+            target_face: None,
+        });
+        let cruise_segs = ((horiz / 6.0).ceil() as usize).clamp(1, 20);
+        for i in 1..cruise_segs {
+            let t = (i as f64) / (cruise_segs as f64);
+            nodes.push(WaypointNode {
+                pos: BlockPos::new(
+                    (from.x + dx * t).round() as i32,
+                    cruise_y,
+                    (from.z + dz * t).round() as i32,
+                ),
+                movement_kind: MovementKindWire::ElytraGlide,
+                look_yaw: 0.0,
+                look_pitch: -3.0,
+                target_face: None,
+            });
+        }
+        nodes.push(WaypointNode {
+            pos: snapped_target,
+            movement_kind: MovementKindWire::ElytraGlide,
+            look_yaw: 0.0,
+            look_pitch: 15.0,
+            target_face: None,
+        });
+        return nodes;
+    }
+
+    // Fallback when chunks between start & target aren't fully loaded yet:
+    // create 3-block intermediate steps toward target so WaypointFollower drives smoothly & streams new chunks
     let segs = ((horiz / 3.0).ceil() as usize).clamp(1, 24);
     let mut nodes = Vec::with_capacity(segs + 1);
     for i in 1..=segs {
@@ -504,6 +652,25 @@ pub fn compute_resilient_waypoints(
         });
     }
     nodes
+}
+
+pub fn compute_resilient_waypoints(
+    world: &VoxelWorldCache,
+    dim: &str,
+    bot_id: &str,
+    from: Vec3d,
+    target: BlockPos,
+    radius: i32,
+    now_ms: u64,
+) -> Vec<WaypointNode> {
+    let caps = NavCapabilities {
+        bot_id: bot_id.to_string(),
+        now_ms,
+        allow_break: false,
+        allow_place: false,
+        ..Default::default()
+    };
+    compute_resilient_waypoints_with_caps(world, dim, from, target, radius, &caps)
 }
 
 fn find_surface_y_near(world: &VoxelWorldCache, dim: &str, x: i32, ref_y: i32, z: i32) -> Option<i32> {
@@ -570,7 +737,7 @@ pub fn step_htn_plan(
         );
         if is_currently_nav {
             plan.detour_injected = true;
-            let chest = base_chest.unwrap_or_else(|| BlockPos::new(0, 64, 0));
+            let chest = base_chest.unwrap_or_else(|| bot.pos.to_block_pos());
             let detour = vec![
                 step(
                     "Detour: Inventory Full -> Base Chest",
@@ -602,6 +769,7 @@ pub fn step_htn_plan(
     plan.updated_at_ms = now_ms;
     plan.step_ticks += 1;
 
+    let caps = build_bot_nav_capabilities(bot, now_ms);
     let step_idx = plan.current_step;
     let first_tick = plan.steps[step_idx].status == HtnStepStatus::Pending;
     plan.steps[step_idx].status = HtnStepStatus::Running;
@@ -624,14 +792,13 @@ pub fn step_htn_plan(
             let max_ticks = (dist * 10.0).clamp(48.0, 400.0) as u32;
 
             if first_tick || (plan.step_ticks % 10 == 0 && horiz > radius as f64 + 0.8) {
-                let waypoints = compute_resilient_waypoints(
+                let waypoints = compute_resilient_waypoints_with_caps(
                     world,
                     &bot.dimension,
-                    &bot.bot_id,
                     bot.pos,
                     eff_target,
                     radius as i32,
-                    now_ms,
+                    &caps,
                 );
                 if !waypoints.is_empty() {
                     out.push(WireMessage::SetWaypointPath {
@@ -641,7 +808,17 @@ pub fn step_htn_plan(
                     });
                 }
             }
-            if (horiz <= (radius as f64 + 1.1) && dy.abs() <= 3.0) || plan.step_ticks >= max_ticks {
+            let arrived = horiz <= (radius as f64 + 1.1) && dy.abs() <= 3.0;
+            let timed_out = plan.step_ticks >= max_ticks;
+            if arrived || timed_out {
+                if timed_out && !arrived && horiz > (radius as f64 + 3.0) {
+                    out.push(WireMessage::SendChatOut {
+                        message: format!(
+                            "[{}] Couldn't reach ({},{},{}) cleanly (stopped {:.0}m away) — logged the obstacle so we route around it next time.",
+                            bot.bot_name, eff_target.x, eff_target.y, eff_target.z, horiz
+                        ),
+                    });
+                }
                 out.push(WireMessage::SetWaypointPath {
                     path_id: seq(),
                     dimension: plan.dimension.clone(),
@@ -656,14 +833,13 @@ pub fn step_htn_plan(
             if let Some(ppos) = resolve_live_player_pos(ctx, &bot.dimension, player) {
                 let dist = bot.pos.distance(ppos);
                 if dist > 3.2 && (first_tick || plan.step_ticks % 4 == 0) {
-                    let waypoints = compute_resilient_waypoints(
+                    let waypoints = compute_resilient_waypoints_with_caps(
                         world,
                         &bot.dimension,
-                        &bot.bot_id,
                         bot.pos,
                         ppos.to_block_pos(),
                         2,
-                        now_ms,
+                        &caps,
                     );
                     if !waypoints.is_empty() {
                         out.push(WireMessage::SetWaypointPath {
@@ -713,14 +889,13 @@ pub fn step_htn_plan(
                     });
                 if let Some((found_pos, _)) = found {
                     active_block = Some(found_pos);
-                    let waypoints = compute_resilient_waypoints(
+                    let waypoints = compute_resilient_waypoints_with_caps(
                         world,
                         &bot.dimension,
-                        &bot.bot_id,
                         bot.pos,
                         found_pos,
                         2,
-                        now_ms,
+                        &caps,
                     );
                     out.push(WireMessage::SetWaypointPath {
                         path_id: seq(),
@@ -770,14 +945,13 @@ pub fn step_htn_plan(
                     gathered += 1;
                     active_block = None;
                 } else if plan.step_ticks % 10 == 0 {
-                    let waypoints = compute_resilient_waypoints(
+                    let waypoints = compute_resilient_waypoints_with_caps(
                         world,
                         &bot.dimension,
-                        &bot.bot_id,
                         bot.pos,
                         target_pos,
                         2,
-                        now_ms,
+                        &caps,
                     );
                     out.push(WireMessage::SetWaypointPath {
                         path_id: seq(),
@@ -839,14 +1013,13 @@ pub fn step_htn_plan(
             let ty = find_surface_y_near(world, &bot.dimension, tx, origin.y, tz).unwrap_or(origin.y);
             let target = BlockPos::new(tx, ty, tz);
             if first_tick {
-                let waypoints = compute_resilient_waypoints(
+                let waypoints = compute_resilient_waypoints_with_caps(
                     world,
                     &bot.dimension,
-                    &bot.bot_id,
                     bot.pos,
                     target,
                     2,
-                    now_ms,
+                    &caps,
                 );
                 out.push(WireMessage::SetWaypointPath {
                     path_id: seq(),
