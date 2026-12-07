@@ -1,4 +1,5 @@
 def v1211Build = gradle.includedBuilds.find { it.projectDir.name == '1.21.1' }
+def v1710Build = gradle.includedBuilds.find { it.projectDir.name == '1.7.10' }
 def modBuild = gradle.includedBuilds.find { it.projectDir.name == 'mod' }
 
 tasks.register('runClient') {
@@ -11,6 +12,18 @@ tasks.register('runServer') {
     group = 'myriad'
     description = 'Runs 1.21.1 Dedicated Server with coordinator.'
     dependsOn v1211Build.task(':runServer')
+}
+
+tasks.register('runClient1710') {
+    group = 'myriad'
+    description = 'Runs Forge 1.7.10 Client with Myriad.'
+    dependsOn v1710Build.task(':runClient')
+}
+
+tasks.register('runServer1710') {
+    group = 'myriad'
+    description = 'Runs Forge 1.7.10 Dedicated Server with Myriad coordinator.'
+    dependsOn v1710Build.task(':runServer')
 }
 
 tasks.register('runBrain') {
@@ -31,19 +44,23 @@ tasks.register('runProtocolBot') {
     dependsOn v1211Build.task(':runProtocolBot')
 }
 
-tasks.register('verifyMod') {
+tasks.register('verifyMod', Exec) {
     group = 'verification'
-    description = 'Assembles 1.21.1 mod + all multi-loader modules and verifies Java 8 / zero Jar-in-Jar invariants.'
+    description = 'Assembles 1.21.1 and 1.7.10 mods + all multi-loader modules and verifies Java 8 / zero Jar-in-Jar invariants.'
     dependsOn v1211Build.task(':assemble')
+    dependsOn v1710Build.task(':assemble')
     dependsOn modBuild.task(':verifyMod')
+    def py = System.getProperty('os.name').toLowerCase().contains('windows') ? 'python' : 'python3'
+    commandLine py, file('mod/build-logic/verify_mod.py').absolutePath, file('mod').absolutePath
 }
 
 tasks.register('check') {
     group = 'verification'
-    description = 'Runs all Gradle Java tests and verification across mod and versions/1.21.1.'
+    description = 'Runs all Gradle Java tests and verification across mod, versions/1.7.10, and versions/1.21.1.'
     dependsOn modBuild.task(':shared:check')
     dependsOn modBuild.task(':loader:forge:check')
     dependsOn modBuild.task(':plugins:folia:check')
     dependsOn modBuild.task(':verifyMod')
+    dependsOn v1710Build.task(':check')
     dependsOn v1211Build.task(':check')
 }

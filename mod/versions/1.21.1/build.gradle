@@ -6,7 +6,7 @@ plugins {
 import java.nio.charset.StandardCharsets
 import java.util.concurrent.TimeUnit
 
-group = 'dev.myriad'
+group = 'com.kyroxova.myriad'
 version = '0.1.0'
 base.archivesName = 'myriad-1.21.1'
 
@@ -109,8 +109,8 @@ unimined.minecraft {
 dependencies {
     modImplementation 'net.fabricmc.fabric-api:fabric-api:0.116.6+1.21.1'
     if (inComposite) {
-        implementation 'dev.myriad:shared:0.1.0'
-        sharedInline 'dev.myriad:shared:0.1.0'
+        implementation 'com.kyroxova.myriad:shared:0.1.0'
+        sharedInline 'com.kyroxova.myriad:shared:0.1.0'
     }
 }
 
@@ -393,7 +393,23 @@ def ensureDashboardBuilt = { File npmExe ->
     if (!new File(dashDir, 'node_modules').isDirectory()) {
         runStepSync('npm install', [npmExe.absolutePath, 'install'], dashDir, env)
     }
-    if (!new File(dashDir, 'dist/index.html').isFile()) {
+    File distIndex = new File(dashDir, 'dist/index.html')
+    long latestSrcMtime = 0L
+    for (String rel : ['index.html', 'package.json', 'vite.config.ts', 'tsconfig.json']) {
+        File f = new File(dashDir, rel)
+        if (f.isFile()) {
+            latestSrcMtime = Math.max(latestSrcMtime, f.lastModified())
+        }
+    }
+    File srcDir = new File(dashDir, 'src')
+    if (srcDir.isDirectory()) {
+        srcDir.eachFileRecurse { File f ->
+            if (f.isFile()) {
+                latestSrcMtime = Math.max(latestSrcMtime, f.lastModified())
+            }
+        }
+    }
+    if (!distIndex.isFile() || latestSrcMtime > distIndex.lastModified()) {
         runStepSync('npm run build', [npmExe.absolutePath, 'run', 'build'], dashDir, env)
     }
 }
@@ -413,6 +429,29 @@ def ensureBrainBinaryBuilt = { File cargoExe ->
     return binFile
 }
 
+def stopStalePidFile = { File pidFile ->
+    if (!pidFile.isFile()) return
+    pidFile.readLines(StandardCharsets.UTF_8.name()).each { String raw ->
+        String trimmed = raw.trim()
+        if (trimmed.isEmpty()) return
+        try {
+            long pid = Long.parseLong(trimmed)
+            ProcessHandle.of(pid).ifPresent { ProcessHandle ph ->
+                println "[Myriad] Stopping stale stack process PID ${pid} before launching fresh pull..."
+                ph.descendants().forEach { ProcessHandle child -> try { child.destroy() } catch (Exception ignored) {} }
+                try { ph.destroy() } catch (Exception ignored) {}
+                try { ph.onExit().get(3L, TimeUnit.SECONDS) } catch (Exception ignored) {}
+                if (ph.alive) {
+                    ph.descendants().forEach { ProcessHandle child -> try { child.destroyForcibly() } catch (Exception ignored) {} }
+                    try { ph.destroyForcibly() } catch (Exception ignored) {}
+                }
+            }
+        } catch (Exception ignored) {
+        }
+    }
+    pidFile.delete()
+}
+
 tasks.matching { it.name == 'runClient' }.configureEach {
     def srvTaskProvider = project.tasks.named('runServer', org.gradle.api.tasks.JavaExec)
     if (withStack && withServer) {
@@ -428,6 +467,34 @@ tasks.matching { it.name == 'runClient' }.configureEach {
 
         File logsDir = file('run/logs')
         logsDir.mkdirs()
+        File pidFile = file('run/stack-pids.txt')
+        boolean reuseStack = providers.gradleProperty('myriad.reuseStack').getOrElse('false').toBoolean()
+        if (!reuseStack) {
+            stopStalePidFile(pidFile)
+            if (isTcpOpen(brainHost, brainPort) || isTcpOpen('127.0.0.1', vitePort) || isTcpOpen('127.0.0.1', serverPort)) {
+                println '[Myriad] Checking for stale background processes on dev ports...'
+                ProcessHandle.allProcesses().forEach { ProcessHandle ph ->
+                    java.util.Optional<String> cmdOpt = ph.info().commandLine()
+                    if (cmdOpt.present) {
+                        String cl = cmdOpt.get()
+                        if (cl.contains('target/release/myriad') || cl.contains('target\\release\\myriad')
+                                || cl.contains('myriad_llm.app:app')
+                                || cl.contains('myriad-server.args')
+                                || (cl.contains('vite') && cl.contains(vitePort.toString()))) {
+                            println "[Myriad] Stopping orphaned stack process PID ${ph.pid()}"
+                            ph.descendants().forEach { ProcessHandle c -> try { c.destroy() } catch (Exception ignored) {} }
+                            try { ph.destroy() } catch (Exception ignored) {}
+                            try { ph.onExit().get(2L, TimeUnit.SECONDS) } catch (Exception ignored) {}
+                            if (ph.alive) {
+                                ph.descendants().forEach { ProcessHandle c -> try { c.destroyForcibly() } catch (Exception ignored) {} }
+                                try { ph.destroyForcibly() } catch (Exception ignored) {}
+                            }
+                        }
+                    }
+                }
+                Thread.sleep(600L)
+            }
+        }
 
         File cargoExe = findCargo()
         File npmExe = findNpm()
@@ -456,17 +523,18 @@ tasks.matching { it.name == 'runClient' }.configureEach {
                         pb.environment().put('PYTHONPATH', llmDir.absolutePath)
                         Process llmProc = pb.start()
                         spawnedStackProcesses.add([name: 'LLM Sidecar', proc: llmProc, isMcServer: false])
+                        pidFile.append("${llmProc.pid()}\n", StandardCharsets.UTF_8.name())
                         waitForTcp('LLM Sidecar', '127.0.0.1', llmPort, 10000L, llmProc, llmLog)
                         activeLlmUrl = "http://127.0.0.1:${llmPort}"
                         println "[Myriad] Started Python LLM Sidecar at ${activeLlmUrl}"
                     } else {
-                        println '[Myriad] Python uvicorn/fastapi not installed — Brain will use built-in standalone NLU/HTN.'
+                        println '[Myriad] Python uvicorn/fastapi not installed - Brain will use built-in neural/standalone NLU+HTN.'
                     }
                 } catch (Exception e) {
-                    println "[Myriad] Optional LLM Sidecar skipped (${e.message}) — Brain standalone mode active."
+                    println "[Myriad] Optional LLM Sidecar skipped (${e.message}) - Brain standalone mode active."
                 }
             } else {
-                println '[Myriad] Python interpreter not found — Brain standalone mode active.'
+                println '[Myriad] Python interpreter not found - Brain standalone mode active.'
             }
         }
 
@@ -504,9 +572,10 @@ tasks.matching { it.name == 'runClient' }.configureEach {
                 pb.redirectOutput(brainLog)
                 Process brainProc = pb.start()
                 spawnedStackProcesses.add([name: 'Myriad Brain', proc: brainProc, isMcServer: false])
+                pidFile.append("${brainProc.pid()}\n", StandardCharsets.UTF_8.name())
                 waitForTcp('Myriad Brain Wire', brainHost, brainPort, 15000L, brainProc, brainLog)
                 waitForTcp('Myriad Dashboard HTTP', '127.0.0.1', httpPort, 15000L, brainProc, brainLog)
-                println "[Myriad] Started Myriad Brain — Wire: ${brainHost}:${brainPort} | Dashboard: http://127.0.0.1:${httpPort}"
+                println "[Myriad] Started Myriad Brain - Wire: ${brainHost}:${brainPort} | Dashboard: http://127.0.0.1:${httpPort}"
             }
         }
 
@@ -527,6 +596,7 @@ tasks.matching { it.name == 'runClient' }.configureEach {
                 prependPathEnv(pb.environment(), npmExe)
                 Process viteProc = pb.start()
                 spawnedStackProcesses.add([name: 'Dashboard Vite HMR', proc: viteProc, isMcServer: false])
+                pidFile.append("${viteProc.pid()}\n", StandardCharsets.UTF_8.name())
                 try {
                     waitForTcp('Dashboard Vite HMR', '127.0.0.1', vitePort, 12000L, viteProc, viteLog)
                     println "[Myriad] Started Dashboard Vite HMR at http://127.0.0.1:${vitePort}"
@@ -596,6 +666,7 @@ tasks.matching { it.name == 'runClient' }.configureEach {
                 pb.redirectErrorStream(true)
                 Process srvProc = pb.start()
                 spawnedStackProcesses.add([name: 'Fabric 1.21.1 Dedicated Server', proc: srvProc, isMcServer: true])
+                pidFile.append("${srvProc.pid()}\n", StandardCharsets.UTF_8.name())
 
                 final java.util.concurrent.atomic.AtomicBoolean serverReady = new java.util.concurrent.atomic.AtomicBoolean(false)
                 Thread logPump = new Thread({
@@ -645,7 +716,7 @@ tasks.matching { it.name == 'runClient' }.configureEach {
 
         println ''
         println '======================================================================'
-        println '  PROJECT MYRIAD — 1-CLICK 1.21.1 DEV STACK ONLINE'
+        println '  PROJECT MYRIAD - 1-CLICK 1.21.1 DEV STACK ONLINE'
         println "  MC Dedicated Server : 127.0.0.1:${serverPort}"
         println "  MC Client Player    : ${devUsername}"
         println "  Dashboard (Built)   : http://127.0.0.1:${httpPort}"

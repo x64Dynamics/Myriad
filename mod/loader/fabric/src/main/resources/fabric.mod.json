@@ -8,7 +8,7 @@
   "license": "MIT",
   "environment": "*",
   "entrypoints": {
-    "main": ["dev.myriad.LoaderAdapter"],
-    "client": ["dev.myriad.ClientAdapter"]
+    "main": ["com.kyroxova.myriad.LoaderAdapter"],
+    "client": ["com.kyroxova.myriad.ClientAdapter"]
   }
 }

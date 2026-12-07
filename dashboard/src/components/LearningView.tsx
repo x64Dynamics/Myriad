@@ -1,14 +1,25 @@
 import React, { useEffect, useState } from 'react';
-import { fetchLearning, LearningSnapshotDto } from '../api/client';
+import {
+  fetchLearning,
+  fetchNeural,
+  LearningSnapshotDto,
+  NeuralSnapshotDto,
+} from '../api/client';
+import { NeuralPanel } from './NeuralPanel';
 
 export const LearningView: React.FC = () => {
   const [data, setData] = useState<LearningSnapshotDto | null>(null);
+  const [neural, setNeural] = useState<NeuralSnapshotDto | null>(null);
   const [error, setError] = useState('');
 
   const reload = async () => {
     try {
-      const snap = await fetchLearning();
+      const [snap, nsnap] = await Promise.all([
+        fetchLearning(),
+        fetchNeural().catch(() => null),
+      ]);
       setData(snap);
+      if (nsnap) setNeural(nsnap);
       setError('');
     } catch (e) {
       setError(e instanceof Error ? e.message : 'Unable to fetch /api/learning');
@@ -26,9 +37,9 @@ export const LearningView: React.FC = () => {
       <div className="panel">
         <div className="panel-head">
           <div>
-            <h2>Continuous Adaptation &amp; Player Learning</h2>
+            <h2>Continuous Adaptation &amp; Neural Learning</h2>
             <p className="subtext">
-              Live SQLite memory of observed player workflows, proven navigation trails, and spatial mistake penalties.
+              Live neural Actor-Critic policy weights, IntentNet classification, workflow macros, trails, and mistake avoidance.
             </p>
           </div>
           <button type="button" onClick={() => void reload()}>
@@ -60,6 +71,8 @@ export const LearningView: React.FC = () => {
           <div className="kpi-meta">Active hazard &amp; stall avoidance zones</div>
         </div>
       </div>
+
+      <NeuralPanel neural={neural} />
 
       <div className="split-even">
         <div className="panel">

@@ -1,347 +1,20 @@
-export interface Vec3d {
-  x: number;
-  y: number;
-  z: number;
-}
-
-export interface BlockPos {
-  x: number;
-  y: number;
-  z: number;
-}
-
-export interface ItemStackDto {
-  slot: number;
-  item_id: string;
-  count: number;
-  max_count: number;
-  category: string;
-  nested_items: [string, number][];
-}
-
-export interface BotRoleProfile {
-  preset_name: string;
-  weights: Record<string, number>;
-  strict_specialist: boolean;
-  interruptible_threshold: number;
-  preferred_loadout: string[];
-}
-
-export interface BotPersona {
-  name: string;
-  archetype: string;
-  traits: string[];
-  greeting_style: string;
-  catchphrase_topics: string[];
-}
-
-export interface ConnectedBot {
-  bot_id: string;
-  bot_name: string;
-  body_kind: string;
-  mc_version: string;
-  loader: string;
-  dimension: string;
-  pos: Vec3d;
-  yaw: number;
-  pitch: number;
-  health: number;
-  food: number;
-  role: BotRoleProfile;
-  active_task: string | null;
-  paused: boolean;
-  slots: ItemStackDto[];
-  active_waypoints: { pos: BlockPos }[];
-  mood?: string;
-  activity?: string;
-  camera_source?: string;
-  persona?: BotPersona | null;
-}
-
-export interface PlayerLiveState {
-  name: string;
-  dimension: string;
-  pos: Vec3d;
-  yaw: number;
-  pitch: number;
-  health: number;
-  food: number;
-  updated_at_ms: number;
-}
-
-export interface WorldEnvState {
-  world_time: number;
-  is_day: boolean;
-  raining: boolean;
-}
-
-export interface AiConfigView {
-  backend: string;
-  base_url: string;
-  model: string;
-  api_key_configured: boolean;
-  autonomy_enabled: boolean;
-  chatter_mode: string;
-  sidecar_connected: boolean;
-}
-
-export interface MapCellSample {
-  x: number;
-  y: number;
-  z: number;
-  block_id: string;
-  traits: number;
-}
-
-export interface ChatFeedEntry {
-  id: number;
-  sender: string;
-  text: string;
-  kind: string;
-  timestamp_ms: number;
-}
-
-export interface StorageEntry {
-  container_id: string;
-  container_kind: string;
-  dimension: string;
-  pos: BlockPos;
-  label: string;
-  item_id: string;
-  count: number;
-  category: string;
-  mod_id: string;
-}
-
-export interface ZoneRecord {
-  name: string;
-  kind: string;
-  dimension: string;
-  min: BlockPos;
-  max: BlockPos;
-}
-
-export interface StockRule {
-  item_id: string;
-  target_qty: number;
-  priority: number;
-  is_player_kit: boolean;
-}
-
-export interface LanWorldEntry {
-  motd: string;
-  address: string;
-  port: number;
-  discovered_at_ms: number;
-}
-
-export interface GuiWidgetInfo {
-  index: number;
-  class: string;
-  text: string;
-  x: number;
-  y: number;
-  width: number;
-  height: number;
-  active: boolean;
-  visible: boolean;
-  focused?: boolean;
-  value?: string;
-}
-
-export interface GuiSlotInfo {
-  index: number;
-  x?: number;
-  y?: number;
-  item: string;
-  count: number;
-}
-
-export interface UniversalBotState {
-  gui: {
-    screen_open?: boolean;
-    screen_class?: string;
-    screen_title?: string;
-    screen_width?: number;
-    screen_height?: number;
-    container_id?: number;
-    panel_left?: number;
-    panel_top?: number;
-    widgets?: GuiWidgetInfo[];
-    slots?: GuiSlotInfo[];
-  };
-  settings: Record<string, unknown>;
-  session: Record<string, unknown>;
-  worlds: {
-    worlds?: {
-      id: string;
-      name: string;
-      game_mode: string;
-      hardcore: boolean;
-      last_played: number;
-    }[];
-  };
-  lan_worlds: {
-    servers?: { motd: string; address: string }[];
-  };
-  last_result: Record<string, unknown>;
-  updated_at_ms: number;
-}
-
-export interface RankedStrategy {
-  strategy: {
-    id: string;
-    name: string;
-    kind: string;
-    setup_minutes: number;
-    yield_per_minute: number;
-    power_fe_tick: number;
-    risk_score: number;
-  };
-  eligible: boolean;
-  ineligible_reason: string | null;
-  overall_score: number;
-  estimated_total_minutes: number;
-  summary: string;
-}
-
-export interface HtnStepDto {
-  label: string;
-  status: string;
-}
-
-export interface HtnPlanDto {
-  plan_id: string;
-  contract_id: string;
-  title: string;
-  bot_name: string;
-  dimension: string;
-  current_step: number;
-  steps: HtnStepDto[];
-  status: string;
-  detour_injected: boolean;
-  updated_at_ms: number;
-}
-
-export interface PendingApprovalDto {
-  approval_id: string;
-  requester: string;
-  action_summary: string;
-  item_id: string;
-  qty: number;
-  status: string;
-  created_at_ms: number;
-}
-
-export interface PlayerObservationDto {
-  id: number;
-  player_name: string;
-  dimension: string;
-  pos: BlockPos;
-  kind: string;
-  detail: string;
-  observed_at_ms: number;
-}
-
-export interface FailureEpisodeDto {
-  id: number;
-  bot_name: string;
-  dimension: string;
-  pos: BlockPos;
-  action_kind: string;
-  target_desc: string;
-  reason: string;
-  penalty: number;
-  occurred_at_ms: number;
-}
-
-export interface LearnedMacroDto {
-  macro_key: string;
-  trigger_context: string;
-  sequence_json: string;
-  support_count: number;
-  updated_at_ms: number;
-}
-
-export interface LandmarkDto {
-  kind: string;
-  label: string;
-  dimension: string;
-  pos: BlockPos;
-  updated_at_ms: number;
-}
-
-export interface LearningSnapshotDto {
-  total_trails: number;
-  active_penalties: number;
-  observations: PlayerObservationDto[];
-  macros: LearnedMacroDto[];
-  failures: FailureEpisodeDto[];
-  landmarks: LandmarkDto[];
-}
-
-export interface RecipeEntryDto {
-  recipe_id: string;
-  machine_type: string;
-  inputs: [string, number][];
-  catalysts: string[];
-  outputs: [string, number][];
-  byproducts: [string, number][];
-  energy_per_tick: number;
-  duration_ticks: number;
-}
-
-export interface ModpackOverviewDto {
-  recipe_count: number;
-  catalog_count: number;
-  quests_count: number;
-  mods: { mod_id: string; count: number }[];
-  machines: { machine: string; count: number }[];
-  sample_recipes: RecipeEntryDto[];
-}
-
-export interface CraftStepDto {
-  recipe_id: string;
-  machine_type: string;
-  output_item: string;
-  runs: number;
-  produced_qty: number;
-  inputs_consumed: [string, number][];
-  catalysts_required: string[];
-  byproducts: [string, number][];
-  energy_cost: number;
-  duration_ticks: number;
-}
-
-export interface CraftPlanDto {
-  target_item: string;
-  target_qty: number;
-  steps: CraftStepDto[];
-  raw_materials_needed: Record<string, number>;
-  catalysts_needed: string[];
-  leftover_byproducts: Record<string, number>;
-  total_energy: number;
-  total_ticks: number;
-  missing_machines: string[];
-}
-
-export interface DashboardSnapshot {
-  bots: ConnectedBot[];
-  players?: PlayerLiveState[];
-  world_env?: WorldEnvState;
-  contracts: { id: string; title: string; status: string; assigned_bot: string | null }[];
-  chat: ChatFeedEntry[];
-  zones: ZoneRecord[];
-  storage: StorageEntry[];
-  stock_rules: StockRule[];
-  recipe_count: number;
-  loaded_sections: number;
-  autonomy_profile: string;
-  ai_config?: AiConfigView;
-  lan_worlds?: LanWorldEntry[];
-  htn_plans?: HtnPlanDto[];
-  pending_approvals?: PendingApprovalDto[];
-}
+export * from './types';
+import type {
+  AiConfigView,
+  BlockPos,
+  BotRoleProfile,
+  CraftPlanDto,
+  DashboardSnapshot,
+  LanWorldEntry,
+  LearningSnapshotDto,
+  MapCellSample,
+  ModpackOverviewDto,
+  NeuralSnapshotDto,
+  RankedStrategy,
+  StockRule,
+  UniversalBotState,
+  ZoneRecord,
+} from './types';
 
 export function botFrameUrl(
   botName: string,
@@ -475,6 +148,21 @@ export async function fetchBotState(botName: string): Promise<UniversalBotState>
   return res.json();
 }
 
+export async function joinAutonomousPlayer(req: {
+  bot_name: string;
+  role?: string;
+  mc_addr?: string;
+  mc_version?: string;
+  access_token?: string;
+}): Promise<Record<string, unknown>> {
+  const res = await fetch('/api/bots/join', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(req),
+  });
+  return res.json();
+}
+
 export async function spawnProtocolBot(req: {
   bot_name: string;
   role?: string;
@@ -482,12 +170,7 @@ export async function spawnProtocolBot(req: {
   mc_version?: string;
   access_token?: string;
 }): Promise<Record<string, unknown>> {
-  const res = await fetch('/api/bots/spawn-protocol', {
-    method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify(req),
-  });
-  return res.json();
+  return joinAutonomousPlayer(req);
 }
 
 export async function disconnectBot(botName: string): Promise<Record<string, unknown>> {
@@ -556,6 +239,12 @@ export async function triggerSync(): Promise<{ uploaded: string[]; downloaded: s
 
 export async function fetchLearning(): Promise<LearningSnapshotDto> {
   const res = await fetch('/api/learning');
+  if (!res.ok) throw new Error(`HTTP ${res.status}`);
+  return res.json();
+}
+
+export async function fetchNeural(): Promise<NeuralSnapshotDto> {
+  const res = await fetch('/api/neural');
   if (!res.ok) throw new Error(`HTTP ${res.status}`);
   return res.json();
 }

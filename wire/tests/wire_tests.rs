@@ -1,8 +1,8 @@
 use myriad_wire::codec::{WireReader, WireWriter};
 use myriad_wire::fixtures::{canonical_fixture_messages, write_golden_fixtures};
 use myriad_wire::{
-    block_traits, BlockFace, BlockPos, EntityObservation, FaceCapabilityWire, HudZoneWire,
-    MotorKind, PaletteEntry, QuestEntryWire, RecipeEntryWire, Vec3d, WireMessage,
+    block_traits, BlockFace, BlockPos, BlockStateRangeWire, EntityObservation, FaceCapabilityWire,
+    HudZoneWire, MotorKind, PaletteEntry, QuestEntryWire, RecipeEntryWire, Vec3d, WireMessage,
 };
 use std::path::Path;
 
@@ -174,6 +174,16 @@ fn all_message_variants_round_trip() {
             mime: "image/jpeg".into(),
             timestamp_ms: 1733470001234,
             frame_bytes: vec![0xFF, 0xD8, 0xFF, 0xD9],
+        },
+        WireMessage::BlockStateMap {
+            mc_version: "1.21.1".into(),
+            ranges: vec![BlockStateRangeWire {
+                start_id: 0,
+                end_id: 0,
+                block_id: "minecraft:air".into(),
+                traits: block_traits::AIR | block_traits::PASSABLE,
+                hardness_millis: 0,
+            }],
         },
     ]);
 

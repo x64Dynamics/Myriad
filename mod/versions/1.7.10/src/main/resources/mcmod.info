@@ -1,0 +1,16 @@
+[
+{
+  "modid": "myriad",
+  "name": "Project Myriad",
+  "description": "Autonomous AI player and modpack automation bridge for 1.7.10 Forge and GTNH packs.",
+  "version": "0.1.0",
+  "mcversion": "1.7.10",
+  "url": "https://github.com/kyroxova/myriad",
+  "updateUrl": "",
+  "authorList": ["KyroXova"],
+  "credits": "KyroXova",
+  "logoFile": "",
+  "screenshots": [],
+  "dependencies": []
+}
+]

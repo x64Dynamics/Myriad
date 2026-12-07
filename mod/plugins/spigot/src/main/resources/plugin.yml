@@ -1,6 +1,6 @@
 name: Myriad
 version: 0.1.0
-main: dev.myriad.PluginEntry
+main: com.kyroxova.myriad.PluginEntry
 api-version: '1.21'
 description: Project Myriad Spigot Brain Bridge
 commands:

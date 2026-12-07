@@ -72,7 +72,7 @@ def check_no_jar_in_jar(mod_root: pathlib.Path) -> list[str]:
         with zipfile.ZipFile(jar, "r") as zf:
             nested = [n for n in zf.namelist() if n.lower().endswith(".jar")]
             if nested:
-                errors.append(f"{jar}: Jar-in-Jar violation — contains nested JARs {nested}")
+                errors.append(f"{jar}: Jar-in-Jar violation - contains nested JARs {nested}")
         print(f"[verifyMod] Checked {jar.relative_to(mod_root)}: 0 nested JARs (clean).")
     return errors
 

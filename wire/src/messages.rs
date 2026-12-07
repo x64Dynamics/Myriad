@@ -27,6 +27,7 @@ pub mod opcode {
     pub const UNIVERSAL_COMMAND: u16 = 0x0016;
     pub const UNIVERSAL_STATE: u16 = 0x0017;
     pub const VIDEO_FRAME: u16 = 0x0018;
+    pub const BLOCK_STATE_MAP: u16 = 0x0019;
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -170,6 +171,10 @@ pub enum WireMessage {
         timestamp_ms: u64,
         frame_bytes: Vec<u8>,
     },
+    BlockStateMap {
+        mc_version: String,
+        ranges: Vec<BlockStateRangeWire>,
+    },
 }
 
 impl WireMessage {
@@ -199,6 +204,7 @@ impl WireMessage {
             Self::UniversalCommand { .. } => opcode::UNIVERSAL_COMMAND,
             Self::UniversalState { .. } => opcode::UNIVERSAL_STATE,
             Self::VideoFrame { .. } => opcode::VIDEO_FRAME,
+            Self::BlockStateMap { .. } => opcode::BLOCK_STATE_MAP,
         }
     }
 
@@ -518,6 +524,13 @@ impl WireMessage {
                 w.write_u64(*timestamp_ms);
                 w.write_bytes(frame_bytes);
             }
+            Self::BlockStateMap { mc_version, ranges } => {
+                w.write_string(mc_version);
+                w.write_varint(ranges.len() as i32);
+                for range in ranges {
+                    range.write(&mut w);
+                }
+            }
         }
         w.into_bytes()
     }
@@ -815,6 +828,15 @@ impl WireMessage {
                 timestamp_ms: r.read_u64()?,
                 frame_bytes: r.read_bytes()?,
             }),
+            opcode::BLOCK_STATE_MAP => {
+                let mc_version = r.read_string()?;
+                let range_len = r.read_varint()?.max(0) as usize;
+                let mut ranges = Vec::with_capacity(range_len);
+                for _ in 0..range_len {
+                    ranges.push(BlockStateRangeWire::read(&mut r)?);
+                }
+                Ok(Self::BlockStateMap { mc_version, ranges })
+            }
             other => Err(WireCodecError::UnknownOpcode(other)),
         }
     }

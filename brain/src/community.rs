@@ -177,7 +177,7 @@ pub fn format_contract_ack(
         },
         ContractKind::MoveTo { pos, label } => match seq % 3 {
             0 => format!(
-                "[{}] Heading over to {} at ({:.0}, {:.0}, {:.0}) — about {} blocks from here.",
+                "[{}] Heading over to {} at ({:.0}, {:.0}, {:.0}), about {} blocks from here.",
                 bot_name, label, pos.x, pos.y, pos.z, dist_str
             ),
             1 => format!(
@@ -185,24 +185,24 @@ pub fn format_contract_ack(
                 bot_name, pos.x, pos.y, pos.z, eta_str
             ),
             _ => format!(
-                "[{}] Copy that — moving to {} ({:.0}, {:.0}, {:.0}).",
+                "[{}] Copy that, moving to {} ({:.0}, {:.0}, {:.0}).",
                 bot_name, label, pos.x, pos.y, pos.z
             ),
         },
         ContractKind::FollowPlayer { player } => match seq % 3 {
-            0 => format!("[{}] Right behind you, {} — matching your pace.", bot_name, player),
+            0 => format!("[{}] Right behind you, {} - matching your pace.", bot_name, player),
             1 => format!("[{}] Got it, sticking close to {} until you say stop.", bot_name, player),
             _ => format!("[{}] Following {}! Lead the way.", bot_name, player),
         },
         ContractKind::GuardPlayer { player } => match seq % 2 {
-            0 => format!("[{}] Weapons up — keeping watch around {} for hostiles.", bot_name, player),
+            0 => format!("[{}] Weapons up - keeping watch around {} for hostiles.", bot_name, player),
             _ => format!("[{}] I've got your back, {}. Watching the perimeter.", bot_name, player),
         },
         ContractKind::MineResource { item_id, qty } => {
             let short = item_id.split(':').next_back().unwrap_or(item_id).replace('_', " ");
             match seq % 3 {
                 0 => format!("[{}] Searching nearby terrain for {}x {} now.", bot_name, qty, short),
-                1 => format!("[{}] Grabbing my gear — going out to gather {}x {}.", bot_name, qty, short),
+                1 => format!("[{}] Grabbing my gear - going out to gather {}x {}.", bot_name, qty, short),
                 _ => format!("[{}] Hunting down {}x {} around us now.", bot_name, qty, short),
             }
         }
@@ -235,7 +235,7 @@ pub fn format_completion_reply(bot_name: &str, title: &str, seq: u64) -> String 
     match seq % 4 {
         0 => format!("[{}] Finished '{}'. Ready for the next move!", bot_name, title),
         1 => format!("[{}] All set with '{}'!", bot_name, title),
-        2 => format!("[{}] Wrapped up '{}' — let me know what you need next.", bot_name, title),
+        2 => format!("[{}] Wrapped up '{}' - let me know what you need next.", bot_name, title),
         _ => format!("[{}] Done with '{}'!", bot_name, title),
     }
 }
@@ -272,7 +272,7 @@ pub fn generate_casual_conversation_candidates(
     if low.contains("where are you") || low.contains("coords") || low.contains("location") {
         return vec![
             format!(
-                "[{}] I'm standing at ({:.0}, {:.0}, {:.0}) — near {}.",
+                "[{}] I'm standing at ({:.0}, {:.0}, {:.0}) near {}.",
                 bot_name, bot_pos.0, bot_pos.1, bot_pos.2, near_phrase
             ),
             format!(
@@ -295,7 +295,7 @@ pub fn generate_casual_conversation_candidates(
     {
         return vec![
             format!(
-                "[{}] Doing well, {}! HP {:.0}/20, food {}/20 at ({:.0},{:.0},{:.0}) — {}.",
+                "[{}] Doing well, {}! HP {:.0}/20, food {}/20 at ({:.0},{:.0},{:.0}) - {}.",
                 bot_name,
                 sender,
                 health,
@@ -306,7 +306,7 @@ pub fn generate_casual_conversation_candidates(
                 task.unwrap_or("taking in the view")
             ),
             format!(
-                "[{}] All systems green ({} role). {} — spotting {} nearby.",
+                "[{}] All systems green ({} role). {} - spotting {} nearby.",
                 bot_name, role, time_note, near_phrase
             ),
             format!(
@@ -319,7 +319,7 @@ pub fn generate_casual_conversation_candidates(
     if low.contains("thank") || low.contains("good job") || low.contains("gg") || low.contains("nice") {
         return vec![
             format!("[{}] Anytime, {}! Glad to pitch in.", bot_name, sender),
-            format!("[{}] Happy to help — this camp runs better together.", bot_name),
+            format!("[{}] Happy to help - this camp runs better together.", bot_name),
             format!("[{}] You got it! Just call if you need anything else.", bot_name),
         ];
     }
@@ -332,7 +332,7 @@ pub fn generate_casual_conversation_candidates(
     {
         return vec![
             format!(
-                "[{}] Hey {}! I'm near ({:.0}, {:.0}, {:.0}) — want me to come over, gather supplies, or scout?",
+                "[{}] Hey {}! I'm near ({:.0}, {:.0}, {:.0}) - want me to come over, gather supplies, or scout?",
                 bot_name, sender, bot_pos.0, bot_pos.1, bot_pos.2
             ),
             format!(
@@ -348,7 +348,7 @@ pub fn generate_casual_conversation_candidates(
 
     vec![
         format!(
-            "[{}] Copy that, {}. At ({:.0}, {:.0}, {:.0}) [HP {:.0}/20, {}] — give me coordinates, a resource to mine/craft, or say 'fly to X Y Z'!",
+            "[{}] Copy that, {}. At ({:.0}, {:.0}, {:.0}) [HP {:.0}/20, {}] - give me coordinates, a resource to mine/craft, or say 'fly to X Y Z'!",
             bot_name,
             sender,
             bot_pos.0,
@@ -362,7 +362,7 @@ pub fn generate_casual_conversation_candidates(
             bot_name, sender, near_phrase, bot_pos.0, bot_pos.1, bot_pos.2, food
         ),
         format!(
-            "[{}] Gotcha, {} — {} around here ({} role). Say 'come here', 'chop oak logs', 'craft iron pickaxe', or give flight coords!",
+            "[{}] Gotcha, {} - {} around here ({} role). Say 'come here', 'chop oak logs', 'craft iron pickaxe', or give flight coords!",
             bot_name, sender, near_phrase, role
         ),
     ]
@@ -382,13 +382,13 @@ pub fn generate_ambient_banter_candidates(
     let mate = teammate.unwrap_or("everyone");
     if !is_day {
         return vec![
-            format!("[{}] Sun's down — keeping torches handy while watching {} near camp.", bot_name, near_item),
+            format!("[{}] Sun's down - keeping torches handy while watching {} near camp.", bot_name, near_item),
             format!("[{}] Dusk settling over camp, {}. Keeping an eye out as {} for mobs.", bot_name, mate, role),
         ];
     }
     vec![
         format!("[{}] Telemetry check: spotting {} around our sector if anyone needs extra supplies.", bot_name, near_item),
-        format!("[{}] Perimeter clear from {} perspective — checking trails near {}.", bot_name, role, mate),
+        format!("[{}] Perimeter clear from {} perspective - checking trails near {}.", bot_name, role, mate),
         format!("[{}] Noted clusters of {} while patrolling the ridge.", bot_name, near_item),
     ]
 }

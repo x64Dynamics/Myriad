@@ -2,9 +2,9 @@ import React, { useState } from 'react';
 import {
   ConnectedBot,
   disconnectBot,
+  formatBodyKind,
   HtnPlanDto,
-  sendBotAction,
-  spawnProtocolBot,
+  joinAutonomousPlayer,
   toggleBotPause,
   updateBotRole,
 } from '../api/client';
@@ -18,6 +18,7 @@ interface Props {
 }
 
 const ROLE_PRESETS = ['all_in_one', 'scout', 'miner', 'farmer', 'builder', 'redstone', 'factory', 'combat'];
+const MC_VERSIONS = ['1.21.1', '1.7.10'];
 
 export const AgentsView: React.FC<Props> = ({
   bots,
@@ -27,7 +28,6 @@ export const AgentsView: React.FC<Props> = ({
   onRefresh,
 }) => {
   const workers = bots.filter((b) => b.body_kind !== 'HumanClient' && b.body_kind !== 'ServerPlugin');
-  const coord = bots.find((b) => b.body_kind === 'ServerPlugin');
   const active =
     workers.find((b) => b.bot_name === selectedBot) ??
     workers[0] ??
@@ -35,10 +35,10 @@ export const AgentsView: React.FC<Props> = ({
     bots[0] ??
     null;
 
-  const [fakeName, setFakeName] = useState('Kyro');
-  const [fakeRole, setFakeRole] = useState('scout');
-  const [protoName, setProtoName] = useState('ScoutProto');
-  const [protoAddr, setProtoAddr] = useState('127.0.0.1:25565');
+  const [playerName, setPlayerName] = useState('Kyro');
+  const [role, setRole] = useState('miner');
+  const [mcVersion, setMcVersion] = useState('1.21.1');
+  const [serverAddr, setServerAddr] = useState('127.0.0.1:25565');
   const [notice, setNotice] = useState('');
 
   const activePlan = active
@@ -51,30 +51,16 @@ export const AgentsView: React.FC<Props> = ({
   const hasRockets =
     active?.slots.some((s) => s.count > 0 && s.item_id.includes('firework_rocket')) ?? false;
 
-  const spawnFake = async (e: React.FormEvent) => {
-    e.preventDefault();
-    const target = coord?.bot_name ?? bots[0]?.bot_name;
-    if (!target) {
-      setNotice('No connected host coordinator found.');
-      return;
-    }
-    await sendBotAction(target, 'session.spawn_fake_player', {
-      name: fakeName.trim() || 'Kyro',
-      role: fakeRole,
+  const connectAgent = async (nameOverride?: string, roleOverride?: string) => {
+    const finalName = (nameOverride ?? playerName).trim() || 'Kyro';
+    const finalRole = roleOverride ?? role;
+    await joinAutonomousPlayer({
+      bot_name: finalName,
+      role: finalRole,
+      mc_addr: serverAddr.trim() || '127.0.0.1:25565',
+      mc_version: mcVersion,
     });
-    setNotice(`Spawned FakePlayer ${fakeName.trim() || 'Kyro'} [${fakeRole}]`);
-    onRefresh();
-  };
-
-  const spawnProto = async (e: React.FormEvent) => {
-    e.preventDefault();
-    await spawnProtocolBot({
-      bot_name: protoName.trim() || 'ScoutProto',
-      role: fakeRole,
-      mc_addr: protoAddr.trim() || '127.0.0.1:25565',
-      mc_version: '1.21.1',
-    });
-    setNotice(`Dispatched Protocol Bot ${protoName.trim() || 'ScoutProto'} -> ${protoAddr}`);
+    setNotice(`Connecting Autonomous Player ${finalName} [${finalRole}] (${mcVersion})`);
     onRefresh();
   };
 
@@ -83,49 +69,63 @@ export const AgentsView: React.FC<Props> = ({
       <div className="panel">
         <div className="panel-head">
           <div>
-            <h2>Deploy Autonomous Agents</h2>
-            <p className="subtext">Spawn server FakePlayers or headless protocol workers without leaving the cockpit.</p>
+            <h2>Deploy Autonomous Clients</h2>
+            <p className="subtext">
+              Join full TCP Minecraft client companions onto 1.21.1 or 1.7.10 servers.
+            </p>
           </div>
           {notice && <span className="tag emerald">{notice}</span>}
         </div>
-        <div className="row">
-          <form onSubmit={spawnFake} className="row" style={{ flex: 1 }}>
+        <div className="row" style={{ flexWrap: 'wrap', gap: 10 }}>
+          <form
+            onSubmit={(e) => {
+              e.preventDefault();
+              void connectAgent();
+            }}
+            className="row"
+            style={{ flex: 1, flexWrap: 'wrap' }}
+          >
             <input
-              value={fakeName}
-              onChange={(e) => setFakeName(e.target.value)}
-              placeholder="FakePlayer Name"
-              aria-label="FakePlayer Name"
-              style={{ width: 135 }}
+              value={playerName}
+              onChange={(e) => setPlayerName(e.target.value)}
+              placeholder="Autonomous Player Name"
+              aria-label="Autonomous Player Name"
+              style={{ width: 150 }}
             />
-            <select value={fakeRole} onChange={(e) => setFakeRole(e.target.value)} aria-label="Agent Role">
+            <select value={role} onChange={(e) => setRole(e.target.value)} aria-label="Agent Role">
               {ROLE_PRESETS.map((r) => (
                 <option key={r} value={r}>
                   {r}
                 </option>
               ))}
             </select>
+            <select value={mcVersion} onChange={(e) => setMcVersion(e.target.value)} aria-label="Minecraft Version">
+              {MC_VERSIONS.map((v) => (
+                <option key={v} value={v}>
+                  MC {v}
+                </option>
+              ))}
+            </select>
+            <input
+              value={serverAddr}
+              onChange={(e) => setServerAddr(e.target.value)}
+              placeholder="127.0.0.1:25565"
+              aria-label="Server Address"
+              style={{ width: 155 }}
+            />
             <button type="submit" className="primary">
-              Spawn FakePlayer
+              Connect Autonomous Player
             </button>
           </form>
 
-          <form onSubmit={spawnProto} className="row">
-            <input
-              value={protoName}
-              onChange={(e) => setProtoName(e.target.value)}
-              placeholder="Protocol Bot Name"
-              aria-label="Protocol Bot Name"
-              style={{ width: 135 }}
-            />
-            <input
-              value={protoAddr}
-              onChange={(e) => setProtoAddr(e.target.value)}
-              placeholder="127.0.0.1:25565"
-              aria-label="Server Address"
-              style={{ width: 150 }}
-            />
-            <button type="submit">Spawn Protocol Bot</button>
-          </form>
+          <div className="row">
+            <button type="button" onClick={() => void connectAgent('Kyro', 'miner')}>
+              Quick Join: Kyro
+            </button>
+            <button type="button" onClick={() => void connectAgent('Kingo', 'scout')}>
+              Quick Join: Kingo
+            </button>
+          </div>
         </div>
       </div>
 
@@ -135,7 +135,7 @@ export const AgentsView: React.FC<Props> = ({
             <h2>Connected Squad ({bots.length})</h2>
           </div>
           <div className="stack-col">
-            {bots.length === 0 && <p className="subtext">No agents connected yet.</p>}
+            {bots.length === 0 && <p className="subtext">No clients connected yet.</p>}
             {bots.map((b) => (
               <button
                 key={b.bot_id}
@@ -146,7 +146,7 @@ export const AgentsView: React.FC<Props> = ({
                 <div className="row" style={{ justifyContent: 'space-between', width: '100%' }}>
                   <strong>{b.bot_name}</strong>
                   <span className={`tag ${b.paused ? 'amber' : 'emerald'}`}>
-                    {b.paused ? 'Paused' : b.body_kind}
+                    {b.paused ? 'Paused' : formatBodyKind(b.body_kind)}
                   </span>
                 </div>
                 <span className="subtext num">
@@ -166,7 +166,7 @@ export const AgentsView: React.FC<Props> = ({
                 <div>
                   <h2>{active.bot_name}</h2>
                   <p className="subtext">
-                    {active.body_kind} · {active.mc_version} ({active.loader}) · {active.dimension}
+                    {formatBodyKind(active.body_kind)} · {active.mc_version} ({active.loader}) · {active.dimension}
                   </p>
                 </div>
                 <div className="row">
@@ -207,7 +207,7 @@ export const AgentsView: React.FC<Props> = ({
                           onRefresh();
                         }}
                       >
-                        Despawn
+                        Disconnect
                       </button>
                     </>
                   )}
@@ -278,7 +278,7 @@ export const AgentsView: React.FC<Props> = ({
                   Read-Only Inventory ({active.slots.filter((s) => s.count > 0).length} occupied stacks)
                 </h3>
                 {active.slots.filter((s) => s.count > 0).length === 0 ? (
-                  <p className="subtext">No items reported yet.</p>
+                  <p className="subtext">Survival inventory is currently empty or still syncing.</p>
                 ) : (
                   <div className="inv-grid">
                     {active.slots

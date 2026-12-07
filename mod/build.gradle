@@ -1,5 +1,5 @@
 allprojects {
-    group = 'dev.myriad'
+    group = 'com.kyroxova.myriad'
     version = '0.1.0'
 
     repositories {

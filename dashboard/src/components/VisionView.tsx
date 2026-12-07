@@ -36,7 +36,7 @@ export const VisionView: React.FC<Props> = ({ bots, selectedBot, onSelectBot }) 
       <div className="panel">
         <div className="panel-head">
           <div>
-            <h2>Live Agent Camera Vision — {activeName}</h2>
+            <h2>Live Agent Camera Vision - {activeName}</h2>
             <p className="subtext">
               Read-only live 3D OpenGL offscreen camera stream with automatic voxel POV fallback.
             </p>

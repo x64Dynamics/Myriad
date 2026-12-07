@@ -459,3 +459,127 @@ fn write_nbt_payload(out: &mut Vec<u8>, tag: &NbtTag) {
         }
     }
 }
+
+pub fn decode_network_nbt_at(raw: &[u8], off: &mut usize) -> Result<NbtTag> {
+    if *off >= raw.len() {
+        bail!("unexpected EOF reading network NBT tag type");
+    }
+    let mut cur = Cursor::new(&raw[*off..]);
+    let tag_id = read_u8(&mut cur)?;
+    if tag_id == 0 {
+        *off += cur.position() as usize;
+        return Ok(NbtTag::End);
+    }
+    let tag = read_nbt_payload(&mut cur, tag_id)?;
+    *off += cur.position() as usize;
+    Ok(tag)
+}
+
+pub fn nbt_to_plain_text(tag: &NbtTag) -> String {
+    let mut out = String::new();
+    append_nbt_text(tag, &mut out);
+    out
+}
+
+fn append_nbt_text(tag: &NbtTag, out: &mut String) {
+    match tag {
+        NbtTag::String(s) => out.push_str(s),
+        NbtTag::Compound(map) => {
+            if let Some(txt) = map.get("text").and_then(|v| v.as_str()) {
+                out.push_str(txt);
+            } else if let Some(tr) = map.get("translate").and_then(|v| v.as_str()) {
+                let args: Vec<String> = match map.get("with") {
+                    Some(NbtTag::List(_, list)) => list.iter().map(nbt_to_plain_text).collect(),
+                    _ => Vec::new(),
+                };
+                if tr == "chat.type.text" && args.len() >= 2 {
+                    out.push('<');
+                    out.push_str(&args[0]);
+                    out.push_str("> ");
+                    out.push_str(&args[1]);
+                } else if tr == "commands.message.display.incoming" && args.len() >= 2 {
+                    out.push_str(&args[0]);
+                    out.push_str(" whispers: ");
+                    out.push_str(&args[1]);
+                } else if !args.is_empty() {
+                    out.push_str(&args.join(" "));
+                } else if let Some(fb) = map.get("fallback").and_then(|v| v.as_str()) {
+                    out.push_str(fb);
+                }
+            }
+            if let Some(NbtTag::List(_, extra)) = map.get("extra") {
+                for child in extra {
+                    append_nbt_text(child, out);
+                }
+            }
+        }
+        NbtTag::List(_, items) => {
+            for child in items {
+                append_nbt_text(child, out);
+            }
+        }
+        _ => {}
+    }
+}
+
+pub fn json_chat_to_plain_text(raw: &str) -> String {
+    let trimmed = raw.trim();
+    if !trimmed.starts_with('{') && !trimmed.starts_with('[') && !trimmed.starts_with('"') {
+        return trimmed.to_string();
+    }
+    let Ok(val) = serde_json::from_str::<serde_json::Value>(trimmed) else {
+        return trimmed.to_string();
+    };
+    let mut out = String::new();
+    append_json_chat(&val, &mut out);
+    if out.trim().is_empty() {
+        trimmed.to_string()
+    } else {
+        out
+    }
+}
+
+fn append_json_chat(val: &serde_json::Value, out: &mut String) {
+    match val {
+        serde_json::Value::String(s) => out.push_str(s),
+        serde_json::Value::Array(arr) => {
+            for item in arr {
+                append_json_chat(item, out);
+            }
+        }
+        serde_json::Value::Object(map) => {
+            if let Some(txt) = map.get("text").and_then(|v| v.as_str()) {
+                out.push_str(txt);
+            } else if let Some(tr) = map.get("translate").and_then(|v| v.as_str()) {
+                let args: Vec<String> = map
+                    .get("with")
+                    .and_then(|v| v.as_array())
+                    .map(|arr| {
+                        arr.iter()
+                            .map(|item| {
+                                let mut s = String::new();
+                                append_json_chat(item, &mut s);
+                                s
+                            })
+                            .collect()
+                    })
+                    .unwrap_or_default();
+                if tr == "chat.type.text" && args.len() >= 2 {
+                    out.push('<');
+                    out.push_str(&args[0]);
+                    out.push_str("> ");
+                    out.push_str(&args[1]);
+                } else if !args.is_empty() {
+                    out.push_str(&args.join(" "));
+                }
+            }
+            if let Some(extra) = map.get("extra").and_then(|v| v.as_array()) {
+                for item in extra {
+                    append_json_chat(item, out);
+                }
+            }
+        }
+        _ => {}
+    }
+}
+

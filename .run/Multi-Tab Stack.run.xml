@@ -1,9 +1,9 @@
-<component name="Protocol Bot">
+<component name="ProjectRunConfigurationManager">
   <configuration default="false" name="Multi-Tab Stack" type="CompoundRunConfigurationType">
-    <toRun name="Myriad — Brain + Dashboard (:8080 / :9400)" type="GradleRunConfiguration" />
-    <toRun name="Myriad — Dashboard Vite HMR (:5173)" type="GradleRunConfiguration" />
-    <toRun name="Myriad 1.21.1 — Server Only (runServer)" type="GradleRunConfiguration" />
-    <toRun name="Myriad 1.21.1 — Client Only (runClient)" type="GradleRunConfiguration" />
+    <toRun name="Brain &amp; Dashboard" type="GradleRunConfiguration" />
+    <toRun name="Dashboard Dev" type="GradleRunConfiguration" />
+    <toRun name="Server Only" type="GradleRunConfiguration" />
+    <toRun name="Client Only" type="GradleRunConfiguration" />
     <method v="2" />
   </configuration>
 </component>

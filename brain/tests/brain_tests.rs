@@ -1498,3 +1498,204 @@ async fn learning_engine_induces_player_trails_macros_and_mistake_penalties() {
         bot_wps
     );
 }
+
+#[tokio::test]
+async fn neural_nets_human_preemption_stop_help_collab_and_all_18_htn_contracts_work() {
+    use myriad_brain::bridges::llm_client::ProceduralStepDto;
+    use myriad_brain::cnp::{Contract, ContractKind, ContractStatus};
+    use myriad_brain::htn::{step_htn_plan, HtnPlan, HtnStepContext};
+    use myriad_brain::neural::{NeuralIntentClass, PolicyStateObservation};
+    use myriad_brain::roles::SkillDomain;
+    use myriad_brain::server::build_http_router;
+    use myriad_wire::WireMessage;
+
+    let engine = BrainEngine::new_in_memory().unwrap();
+    engine.seed_demo_world();
+
+    // 1. IntentNet pretrained accuracy + online reinforcement
+    for (phrase, expected) in [
+        ("stop", NeuralIntentClass::Stop),
+        ("help", NeuralIntentClass::Help),
+        ("come here", NeuralIntentClass::ComeHere),
+        ("chop oak wood", NeuralIntentClass::GatherWoodOrPlant),
+        ("sort the storage chests", NeuralIntentClass::SortStorage),
+    ] {
+        let (cls, conf) = engine.neural.classify_chat(phrase);
+        assert_eq!(cls, expected, "IntentNet misclassified '{}': got {:?} ({})", phrase, cls, conf);
+        assert!(conf >= 0.40);
+    }
+    let before_intent_updates = engine.neural.snapshot().intent_updates;
+    engine.neural.reinforce_intent("grab spruce logs for build", NeuralIntentClass::GatherWoodOrPlant, &engine.memory, 1000);
+    assert_eq!(engine.neural.snapshot().intent_updates, before_intent_updates + 1);
+
+    // 2. PolicyNet survival progression decision + TD(0) update
+    let obs = PolicyStateObservation {
+        health_norm: 1.0,
+        food_norm: 1.0,
+        free_slots_norm: 0.9,
+        logs_norm: 0.0,
+        planks_norm: 0.0,
+        cobble_norm: 0.0,
+        iron_ore_norm: 0.0,
+        ingots_norm: 0.0,
+        food_items_norm: 0.2,
+        tool_tier_norm: 0.0,
+        has_table: 0.0,
+        near_logs: 1.0,
+        near_ores: 0.2,
+        near_crops: 0.2,
+        near_chest: 1.0,
+        near_hostiles: 0.0,
+        human_nearby: 1.0,
+        teammate_busy: 0.0,
+    };
+    let (action, conf) = engine.neural.choose_autonomous_action("Kyro", &obs, 1000);
+    assert!(conf > 0.05);
+    let _ = action;
+    let before_pol_updates = engine.neural.snapshot().policy_updates;
+    engine.neural.record_outcome_reward("Kyro", 1.0, Some(&obs), &engine.memory, 1100);
+    assert_eq!(engine.neural.snapshot().policy_updates, before_pol_updates + 1);
+
+    // 3. Verify GET /api/neural endpoint serves valid NeuralSnapshot JSON
+    let router = build_http_router(engine.clone(), None);
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let http_addr = listener.local_addr().unwrap();
+    tokio::spawn(async move {
+        let _ = axum::serve(listener, router).await;
+    });
+    let neural_json: serde_json::Value = reqwest::Client::new()
+        .get(format!("http://{http_addr}/api/neural"))
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert!(neural_json["intent_architecture"].as_str().unwrap().contains("256"));
+    assert!(neural_json["policy_architecture"].as_str().unwrap().contains("32"));
+    assert_eq!(neural_json["latest_action_probs"].as_array().unwrap().len(), 12);
+
+    // 4. Protocol clients & ServerCoord coordinator.mark_network_agent notification
+    let (tx_coord, mut rx_coord) = mpsc::unbounded_channel();
+    engine.register_bot("coord-1".into(), "ServerCoord".into(), BodyKind::ServerPlugin, "1.21.1".into(), "fabric".into(), "coordinator".into(), tx_coord);
+    let (tx_kyro, _rx_kyro) = mpsc::unbounded_channel();
+    engine.register_bot("proto-kyro".into(), "Kyro".into(), BodyKind::Protocol, "1.21.1".into(), "protocol".into(), "miner".into(), tx_kyro);
+    let (tx_kingo, _rx_kingo) = mpsc::unbounded_channel();
+    engine.register_bot("proto-kingo".into(), "Kingo".into(), BodyKind::Protocol, "1.21.1".into(), "protocol".into(), "scout".into(), tx_kingo);
+
+    let mut coord_marked = false;
+    while let Ok(msg) = rx_coord.try_recv() {
+        if let WireMessage::UniversalCommand { action_kind, payload_json, .. } = msg {
+            if action_kind == "coordinator.mark_network_agent" && payload_json.contains("Kyro") {
+                coord_marked = true;
+            }
+        }
+    }
+    assert!(coord_marked, "ServerCoord must receive coordinator.mark_network_agent for Protocol bots");
+
+    // 5. Human preemption, telemetry non-clobbering, stop cooldown, help, and come here
+    let r1 = engine.process_command("DevPlayer", "follow me", Some(Vec3d::new(15.0, 64.0, 15.0)), "minecraft:overworld").await;
+    assert!(r1.negotiation.as_ref().and_then(|n| n.winner.as_ref()).is_some());
+
+    // Telemetry must NOT clobber Brain's active_task state
+    engine.handle_wire_message(
+        "Kyro",
+        WireMessage::BotTelemetry {
+            bot_id: "proto-kyro".into(),
+            dimension: "minecraft:overworld".into(),
+            pos: Vec3d::new(10.0, 64.0, 10.0),
+            vel: Vec3d::new(0.0, 0.0, 0.0),
+            yaw: 0.0,
+            pitch: 0.0,
+            health: 20.0,
+            food: 20,
+            selected_slot: 0,
+            active_task: Some("Navigating (4 nodes)".into()),
+        },
+    );
+
+    let r2 = engine.process_command("DevPlayer", "follow me", Some(Vec3d::new(15.0, 64.0, 15.0)), "minecraft:overworld").await;
+    let r3 = engine.process_command("DevPlayer", "come here", Some(Vec3d::new(20.0, 64.0, 20.0)), "minecraft:overworld").await;
+    for r in [&r1, &r2, &r3] {
+        for line in &r.replies {
+            assert!(!line.to_ascii_lowercase().contains("i am busy"), "Human commands must preempt instead of refusing: {}", line);
+        }
+    }
+
+    let r_stop = engine.process_command("DevPlayer", "stop", None, "minecraft:overworld").await;
+    assert!(!r_stop.replies.is_empty());
+    assert!(engine.bots.get("Kyro").unwrap().active_task.is_none());
+    assert!(engine.bots.get("Kingo").unwrap().active_task.is_none());
+    assert_eq!(engine.evaluate_and_dispatch_autopilot(), 0, "Stop cooldown must prevent immediate autopilot hijack");
+
+    let r_help = engine.process_command("DevPlayer", "help", None, "minecraft:overworld").await;
+    assert!(r_help.replies.iter().any(|l| l.contains("Active squad") || l.contains("come here")), "Expected help summary, got {:?}", r_help.replies);
+
+    // 6. Multi-bot collaboration split on large gathering requests
+    engine.autonomy_cooldown_until_ms.clear();
+    let collab = engine.process_command("DevPlayer", "chop 12 oak logs", Some(Vec3d::new(5.0, 64.0, 5.0)), "minecraft:overworld").await;
+    assert!(collab.negotiation.as_ref().and_then(|n| n.winner.as_ref()).is_some());
+    assert!(engine.bots.get("Kyro").unwrap().active_task.is_some());
+    assert!(engine.bots.get("Kingo").unwrap().active_task.is_some(), "Both bots should collaborate on large resource order");
+
+    // 7. Compile and step all 19 ContractKind variants
+    let kinds: Vec<ContractKind> = vec![
+        ContractKind::CollectPlayerLoot { player: "DevPlayer".into() },
+        ContractKind::PeerLootHandoff { miner_bot: "Kingo".into() },
+        ContractKind::BringItems { player: "DevPlayer".into(), item_query: "minecraft:torch".into(), qty: 8 },
+        ContractKind::SortStorage { container_pos: Some(BlockPos::new(2, 64, 2)), mode: "by_category".into() },
+        ContractKind::MineResource { item_id: "minecraft:oak_log".into(), qty: 4 },
+        ContractKind::BuildSchematic { name: "shelter".into(), origin: BlockPos::new(4, 64, 4) },
+        ContractKind::BuildSchematic { name: "quarry".into(), origin: BlockPos::new(4, 64, 4) },
+        ContractKind::DiagnoseRedstone { origin: BlockPos::new(0, 64, 0) },
+        ContractKind::CraftAndStock { item_id: "minecraft:torch".into(), qty: 4 },
+        ContractKind::BalanceFactory { area_origin: BlockPos::new(0, 64, 0) },
+        ContractKind::HarvestFarm { crop_filter: Some("wheat".into()) },
+        ContractKind::RollVillager { enchantment: "minecraft:mending".into(), min_level: 1 },
+        ContractKind::RescueTeammate { fallen_bot: "Kingo".into() },
+        ContractKind::FollowPlayer { player: "DevPlayer".into() },
+        ContractKind::GuardPlayer { player: "DevPlayer".into() },
+        ContractKind::MoveTo { pos: Vec3d::new(8.0, 64.0, 8.0), label: "camp".into() },
+        ContractKind::ExploreArea { origin: BlockPos::new(0, 64, 0), radius: 16 },
+        ContractKind::HuntHostiles { radius: 12 },
+        ContractKind::DropItems { player: "DevPlayer".into(), item: Some("minecraft:oak_log".into()), qty: Some(4) },
+        ContractKind::ProceduralSteps {
+            steps: vec![ProceduralStepDto {
+                action: "move_to".into(), target: None, item: None, qty: None,
+                x: Some(4.0), y: Some(64.0), z: Some(4.0), radius: None,
+            }],
+        },
+    ];
+    let bot_snap = engine.bots.get("Kyro").unwrap().clone();
+    let pmap = HashMap::from([("DevPlayer".to_string(), ("minecraft:overworld".to_string(), Vec3d::new(10.0, 64.0, 10.0)))]);
+    let ctx = HtnStepContext { player_positions: &pmap };
+    let mut seq = 1000u64;
+    let mut seq_fn = || { seq += 1; seq };
+
+    for (idx, kind) in kinds.into_iter().enumerate() {
+        let contract = Contract {
+            id: format!("all-kinds-{idx}"),
+            title: format!("Task {idx}"),
+            kind,
+            required_domain: SkillDomain::Courier,
+            priority: 6,
+            dimension: "minecraft:overworld".into(),
+            target_pos: Vec3d::new(4.0, 64.0, 4.0),
+            requester: "DevPlayer".into(),
+            preferred_bot: Some("Kyro".into()),
+            requires_inventory_space: false,
+            status: ContractStatus::Assigned,
+            assigned_bot: Some("Kyro".into()),
+            created_at_ms: 1000,
+        };
+        let mut plan = HtnPlan::compile_from_contract(&contract, &bot_snap, Some(BlockPos::new(2, 64, 2)), 1000);
+        assert!(!plan.steps.is_empty(), "Plan {idx} compiled 0 steps");
+        let (wires, _done) = step_htn_plan(&mut plan, &bot_snap, &engine.world, Some(BlockPos::new(2, 64, 2)), &ctx, &mut seq_fn, 1050);
+        for w in &wires {
+            if let WireMessage::SendChatOut { message } = w {
+                assert!(!message.contains('\u{2014}'), "Chat output must avoid em-dash: {}", message);
+            }
+        }
+    }
+}
+

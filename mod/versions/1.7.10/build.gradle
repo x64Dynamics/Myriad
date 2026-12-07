@@ -1,0 +1,119 @@
+plugins {
+    id 'java'
+    id 'xyz.wagyourtail.unimined' version '1.4.41-kappa'
+}
+
+group = 'com.kyroxova.myriad'
+version = '0.1.0'
+base.archivesName = 'myriad-1.7.10'
+
+boolean inComposite = gradle.parent != null
+String brainHost = providers.gradleProperty('myriad.brainHost').getOrElse('127.0.0.1')
+int brainPort = providers.gradleProperty('myriad.brainPort').getOrElse('9400').toInteger()
+String devUsername = providers.gradleProperty('myriad.username').getOrElse('DevPlayer')
+
+java.toolchain.languageVersion = JavaLanguageVersion.of(8)
+tasks.withType(JavaCompile).configureEach {
+    options.encoding = 'UTF-8'
+}
+
+repositories {
+    mavenCentral()
+    maven { url = 'https://libraries.minecraft.net/' }
+    maven { url = 'https://maven.minecraftforge.net/' }
+}
+
+configurations {
+    sharedInline {
+        canBeResolved = true
+        canBeConsumed = false
+    }
+}
+
+sourceSets {
+    main {
+        java {
+            if (inComposite) {
+                srcDirs = ['src/main/java']
+            } else {
+                srcDirs = ['src/main/java', '../../shared/src/main/java']
+            }
+        }
+        resources {
+            srcDirs = ['src/main/resources']
+        }
+    }
+}
+
+unimined.minecraft {
+    version '1.7.10'
+    mappings {
+        searge()
+        mcp('stable', '12-1.7.10')
+    }
+    defaultRemapJar = true
+    minecraftForge {
+        loader '10.13.4.1614-1.7.10'
+    }
+    runs {
+        auth {
+            username = devUsername
+        }
+        config('client') {
+            jvmArgs(
+                    "-Dmyriad.brainHost=${brainHost}",
+                    "-Dmyriad.brainPort=${brainPort}",
+                    "-Dmyriad.clientBotName=${devUsername}"
+            )
+        }
+        config('server') {
+            jvmArgs(
+                    '-Xmx2G',
+                    "-Dmyriad.brainHost=${brainHost}",
+                    "-Dmyriad.brainPort=${brainPort}"
+            )
+        }
+    }
+}
+
+dependencies {
+    if (inComposite) {
+        implementation 'com.kyroxova.myriad:shared:0.1.0'
+        sharedInline 'com.kyroxova.myriad:shared:0.1.0'
+    }
+    testImplementation 'org.junit.jupiter:junit-jupiter:5.10.2'
+    testRuntimeOnly 'org.junit.platform:junit-platform-launcher'
+}
+
+tasks.withType(Test).configureEach {
+    useJUnitPlatform()
+    javaLauncher = javaToolchains.launcherFor {
+        languageVersion = JavaLanguageVersion.of(21)
+    }
+    testLogging {
+        events 'passed', 'skipped', 'failed'
+    }
+}
+
+if (inComposite) {
+    tasks.named('jar', Jar) {
+        dependsOn configurations.sharedInline
+        from({
+            configurations.sharedInline.files.collect { File f ->
+                f.isDirectory() ? f : zipTree(f)
+            }
+        }) {
+            exclude 'META-INF/**'
+        }
+        duplicatesStrategy = DuplicatesStrategy.EXCLUDE
+    }
+}
+
+tasks.matching { it.name == 'remapJar' }.configureEach {
+    prodNamespace 'searge'
+    archiveClassifier = ''
+}
+
+tasks.named('assemble') {
+    dependsOn 'remapJar'
+}

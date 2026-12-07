@@ -283,3 +283,184 @@ fn decodes_1211_chunk_packet_paletted_containers() {
     assert!(updates.iter().any(|(p, t)| *p == BlockPos::new(0, 17, 0) && (*t & AIR) != 0));
 }
 
+#[test]
+fn state_registry_resolves_1211_blocks_items_and_dynamic_overrides() {
+    use myriad_protocol_body::state_registry::{
+        apply_block_state_map, item_id_by_name_1211, lookup_block_1211, lookup_block_versioned,
+        lookup_item_1211,
+    };
+    use myriad_wire::{block_traits, BlockStateRangeWire};
+
+    let (air_id, air_t, _) = lookup_block_1211(0);
+    assert_eq!(air_id, "minecraft:air");
+    assert!((air_t & block_traits::AIR) != 0);
+
+    let (stone_id, stone_t, stone_h) = lookup_block_1211(1);
+    assert_eq!(stone_id, "minecraft:stone");
+    assert!((stone_t & block_traits::SOLID) != 0);
+    assert_eq!(stone_h, 1500);
+
+    let log_id = lookup_block_1211(130);
+    assert_eq!(log_id.0, "minecraft:oak_log");
+    assert!((log_id.1 & block_traits::LOG) != 0);
+
+    let pick_num = item_id_by_name_1211("minecraft:wooden_pickaxe").expect("wooden_pickaxe in TSV");
+    assert_eq!(lookup_item_1211(pick_num), "minecraft:wooden_pickaxe");
+
+    apply_block_state_map(
+        "1.20.1-modded",
+        &[BlockStateRangeWire {
+            start_id: 29000,
+            end_id: 29005,
+            block_id: "gtceu:bronze_brick_casing".into(),
+            traits: block_traits::SOLID | block_traits::MACHINE,
+            hardness_millis: 4000,
+        }],
+    );
+    let custom = lookup_block_versioned("1.20.1-modded", 29002);
+    assert_eq!(custom.0, "gtceu:bronze_brick_casing");
+    assert!((custom.1 & block_traits::MACHINE) != 0);
+}
+
+#[tokio::test]
+async fn legacy_1710_chunk_bulk_fml_hs_and_client_connect_work() {
+    use flate2::write::ZlibEncoder;
+    use flate2::Compression;
+    use myriad_protocol_body::legacy_1710::{decode_1710_map_chunk_bulk, handle_fml_hs_packet};
+    use myriad_wire::block_traits::{ORE_FORTUNE, SOLID};
+    use std::io::Write;
+
+    let replies = handle_fml_hs_packet(&[0, 2]);
+    assert_eq!(replies.len(), 3);
+    assert_eq!(replies[0].0, "REGISTER");
+    assert_eq!(replies[1], ("FML|HS".into(), vec![1, 2]));
+    assert_eq!(handle_fml_hs_packet(&[2, 0]), vec![("FML|HS".into(), vec![255, 2])]);
+    assert_eq!(handle_fml_hs_packet(&[3, 0]), vec![("FML|HS".into(), vec![255, 3])]);
+
+    // Build 1 chunk column with primary_mask = 1 (section 0), sky_light=true, ground_up=true:
+    // 4096 blocks + 2048 meta + 2048 blocklight + 2048 skylight + 256 biome = 10496 bytes
+    let mut raw = vec![0u8; 4096 + 2048 + 2048 + 2048 + 256];
+    raw[0] = 56; // minecraft:diamond_ore at (0, 0, 0)
+    raw[1] = 17; // minecraft:log at (1, 0, 0)
+    let mut enc = ZlibEncoder::new(Vec::new(), Compression::fast());
+    enc.write_all(&raw).unwrap();
+    let compressed = enc.finish().unwrap();
+
+    let mut pkt = Vec::new();
+    pkt.extend_from_slice(&1i16.to_be_bytes());
+    pkt.extend_from_slice(&(compressed.len() as i32).to_be_bytes());
+    pkt.push(1);
+    pkt.extend_from_slice(&compressed);
+    pkt.extend_from_slice(&0i32.to_be_bytes());
+    pkt.extend_from_slice(&0i32.to_be_bytes());
+    pkt.extend_from_slice(&1u16.to_be_bytes());
+    pkt.extend_from_slice(&0u16.to_be_bytes());
+
+    let (updates, deltas) = decode_1710_map_chunk_bulk("minecraft:overworld", &pkt).unwrap();
+    assert_eq!(deltas.len(), 1);
+    assert!(updates
+        .iter()
+        .any(|(p, t)| *p == BlockPos::new(0, 0, 0) && (*t & ORE_FORTUNE) != 0 && (*t & SOLID) != 0));
+
+    // Verify 1.7.10 ProtocolBotClient handshakes cleanly over MockMinecraftServer("1.7.10")
+    let mc = MockMinecraftServer::start("1.7.10").await.unwrap();
+    let brain_listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let brain_addr = brain_listener.local_addr().unwrap();
+    let (joined_tx, mut joined_rx) = watch::channel(false);
+
+    tokio::spawn(async move {
+        let (mut sock, _) = brain_listener.accept().await.unwrap();
+        let (op, pay) = read_async_frame(&mut sock).await.unwrap();
+        assert!(matches!(
+            WireMessage::decode_payload(op, &pay).unwrap(),
+            WireMessage::Hello { mc_version, .. } if mc_version == "1.7.10"
+        ));
+        let welcome = WireMessage::Welcome {
+            session_id: "test-1710".into(),
+            autonomy_profile: "third_party_legit".into(),
+            kinematics: KinematicsPolicy::default(),
+        };
+        write_async_frame(&mut sock, welcome.opcode(), &welcome.encode_payload())
+            .await
+            .unwrap();
+        while let Ok((op, pay)) = read_async_frame(&mut sock).await {
+            if let Ok(WireMessage::InventorySnapshot { player_slots, .. }) =
+                WireMessage::decode_payload(op, &pay)
+            {
+                assert!(
+                    player_slots.is_empty(),
+                    "1.7.10 client must join with honest empty inventory"
+                );
+                let _ = joined_tx.send(true);
+                break;
+            }
+        }
+    });
+
+    let (shutdown_tx, shutdown_rx) = watch::channel(false);
+    let client = ProtocolBotClient::new(ProtocolBotConfig {
+        bot_id: "kyro-1710".into(),
+        bot_name: "Kyro".into(),
+        mc_addr: mc.addr.to_string(),
+        mc_version: "1.7.10".into(),
+        brain_addr: brain_addr.to_string(),
+        role_preset: "all_in_one".into(),
+        access_token: None,
+    });
+    let h = tokio::spawn(async move { client.run_until_shutdown(shutdown_rx).await });
+    tokio::time::timeout(std::time::Duration::from_secs(5), async {
+        while !*joined_rx.borrow() {
+            joined_rx.changed().await.unwrap();
+        }
+    })
+    .await
+    .unwrap();
+    let _ = shutdown_tx.send(true);
+    let _ = h.await;
+}
+
+#[test]
+fn container_set_content_1211_decodes_real_items_without_fake_seed() {
+    use myriad_protocol_body::client::inventory::{decode_1211_container_content, decode_1211_container_slot};
+    use myriad_protocol_body::codec::write_mc_varint;
+    use myriad_protocol_body::state_registry::item_id_by_name_1211;
+
+    let oak_log_id = item_id_by_name_1211("minecraft:oak_log").unwrap();
+    let mut body = Vec::new();
+    body.push(0); // containerId = 0
+    write_mc_varint(&mut body, 3); // stateId
+    write_mc_varint(&mut body, 46); // 46 slots in player container
+    for slot_idx in 0..46 {
+        if slot_idx == 36 {
+            write_mc_varint(&mut body, 4); // count = 4
+            write_mc_varint(&mut body, oak_log_id);
+            write_mc_varint(&mut body, 0); // added components = 0
+            write_mc_varint(&mut body, 0); // removed components = 0
+        } else {
+            write_mc_varint(&mut body, 0); // empty
+        }
+    }
+    write_mc_varint(&mut body, 0); // carried empty
+
+    let (cid, sid, items) = decode_1211_container_content(&body).unwrap();
+    assert_eq!((cid, sid), (0, 3));
+    assert_eq!(items.len(), 1);
+    assert_eq!(items[0].slot, 0);
+    assert_eq!(items[0].item_id, "minecraft:oak_log");
+    assert_eq!(items[0].count, 4);
+
+    // Verify SetSlot update into chest slot 2
+    let mut slot_pkt = Vec::new();
+    slot_pkt.push(5); // chest container 5
+    write_mc_varint(&mut slot_pkt, 7);
+    slot_pkt.extend_from_slice(&2i16.to_be_bytes());
+    write_mc_varint(&mut slot_pkt, 1);
+    write_mc_varint(&mut slot_pkt, oak_log_id);
+    write_mc_varint(&mut slot_pkt, 0);
+    write_mc_varint(&mut slot_pkt, 0);
+    let (scid, ssid, sslot, sitem) = decode_1211_container_slot(&slot_pkt).unwrap();
+    assert_eq!((scid, ssid, sslot), (5, 7, 2));
+    assert_eq!(sitem.unwrap().item_id, "minecraft:oak_log");
+}
+
+

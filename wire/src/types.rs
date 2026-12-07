@@ -676,3 +676,33 @@ impl HudZoneWire {
         })
     }
 }
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct BlockStateRangeWire {
+    pub start_id: i32,
+    pub end_id: i32,
+    pub block_id: String,
+    pub traits: u32,
+    pub hardness_millis: i32,
+}
+
+impl BlockStateRangeWire {
+    pub fn write(&self, w: &mut WireWriter) {
+        w.write_varint(self.start_id);
+        w.write_varint(self.end_id);
+        w.write_string(&self.block_id);
+        w.write_u32(self.traits);
+        w.write_i32(self.hardness_millis);
+    }
+
+    pub fn read(r: &mut WireReader<'_>) -> WireResult<Self> {
+        Ok(Self {
+            start_id: r.read_varint()?,
+            end_id: r.read_varint()?,
+            block_id: r.read_string()?,
+            traits: r.read_u32()?,
+            hardness_millis: r.read_i32()?,
+        })
+    }
+}
+

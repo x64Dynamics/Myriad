@@ -6,9 +6,9 @@ import App from './App';
 const SAMPLE_BOT = {
   bot_id: 'kyro-1',
   bot_name: 'Kyro',
-  body_kind: 'ServerFakePlayer',
+  body_kind: 'Protocol',
   mc_version: '1.21.1',
-  loader: 'fabric',
+  loader: 'protocol',
   dimension: 'minecraft:overworld',
   pos: { x: 12.5, y: 74, z: -8.5 },
   yaw: 0,
@@ -46,7 +46,9 @@ const FORBIDDEN_MANUAL_LABELS = new Set([
   'esc',
 ]);
 
-function assertNoManualControls(container: HTMLElement) {
+const PROHIBITED_UNICODE = /[\u2014\u2013\u2018\u2019\u201c\u201d\u2026\u2192]/;
+
+function assertCleanUi(container: HTMLElement) {
   const buttons = Array.from(container.querySelectorAll('button'));
   for (const btn of buttons) {
     const label = (btn.textContent ?? '').trim().toLowerCase();
@@ -55,6 +57,9 @@ function assertNoManualControls(container: HTMLElement) {
       `Unexpected manual game control button found: "${label}"`,
     ).toBe(false);
   }
+  const fullText = container.textContent ?? '';
+  expect(fullText.toLowerCase()).not.toContain('fakeplayer');
+  expect(PROHIBITED_UNICODE.test(fullText)).toBe(false);
 }
 
 describe('Myriad Dashboard UI', () => {
@@ -87,6 +92,34 @@ describe('Myriad Dashboard UI', () => {
             json: async () => [
               { x: 12, y: 64, z: -8, block_id: 'minecraft:grass_block', traits: 1 },
             ],
+          };
+        }
+        if (s.includes('/api/neural')) {
+          return {
+            ok: true,
+            json: async () => ({
+              intent_architecture: 'MLP 256->96->48->20',
+              intent_updates: 14,
+              intent_loss_ema: 0.11,
+              intent_accuracy: 0.94,
+              policy_architecture: 'Actor-Critic 32->64->64->12+V',
+              policy_updates: 28,
+              policy_td_loss_ema: 0.08,
+              policy_reward_ema: 0.72,
+              latest_action_probs: [
+                { action: 'GatherWood', probability: 0.42 },
+                { action: 'CraftPlanksAndTable', probability: 0.28 },
+              ],
+              recent_decisions: [
+                {
+                  bot_name: 'Kyro',
+                  action: 'GatherWood',
+                  confidence: 0.42,
+                  value_estimate: 0.65,
+                  timestamp_ms: 1000,
+                },
+              ],
+            }),
           };
         }
         if (s.includes('/api/learning')) {
@@ -267,7 +300,7 @@ describe('Myriad Dashboard UI', () => {
     );
   });
 
-  it('switches across all 8 dedicated views without any manual game control buttons', async () => {
+  it('switches across all 8 dedicated views without manual controls, FakePlayer text, or Unicode slop', async () => {
     const container = document.createElement('div');
     document.body.appendChild(container);
     const root = createRoot(container);
@@ -280,7 +313,7 @@ describe('Myriad Dashboard UI', () => {
     });
 
     expect(container.textContent).toContain('Live World & Trajectory Radar');
-    assertNoManualControls(container);
+    assertCleanUi(container);
 
     const navLabels = [
       'Agents',
@@ -305,11 +338,15 @@ describe('Myriad Dashboard UI', () => {
         await new Promise((r) => setTimeout(r, 20));
       });
 
-      assertNoManualControls(container);
+      assertCleanUi(container);
 
       if (label === 'Agents') {
+        expect(container.textContent).toContain('Connect Autonomous Player');
+        expect(container.textContent).toContain('Autonomous Client');
         expect(container.textContent).toContain('Elytra + Rockets Ready');
       } else if (label === 'Learning') {
+        expect(container.textContent).toContain('Actor-Critic 32->64->64->12+V');
+        expect(container.textContent).toContain('MLP 256->96->48->20');
         expect(container.textContent).toContain('break_block:oak_log->interact_block:crafting_table');
         expect(container.textContent).toContain('waypoint_stalled');
       } else if (label === 'Modpack') {

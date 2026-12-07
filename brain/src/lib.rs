@@ -9,6 +9,7 @@ pub mod learning;
 pub mod locks;
 pub mod memory;
 pub mod modpack;
+pub mod neural;
 pub mod nlu;
 pub mod roles;
 pub mod safety;

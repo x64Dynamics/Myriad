@@ -10,10 +10,81 @@ use tokio::sync::watch;
 use tracing_subscriber::EnvFilter;
 
 #[derive(Parser)]
-#[command(name = "myriad", version, about = "Project Myriad — Multi-Agent Minecraft AI Platform")]
+#[command(name = "myriad", version, about = "Project Myriad - Multi-Agent Minecraft AI Platform")]
 struct Cli {
     #[command(subcommand)]
     command: Commands,
+}
+
+fn max_mtime_recursive(path: &std::path::Path) -> std::time::SystemTime {
+    let mut best = std::time::UNIX_EPOCH;
+    if let Ok(meta) = std::fs::metadata(path) {
+        if let Ok(m) = meta.modified() {
+            if m > best {
+                best = m;
+            }
+        }
+        if meta.is_dir() {
+            if let Ok(entries) = std::fs::read_dir(path) {
+                for entry in entries.flatten() {
+                    let sub = entry.path();
+                    if sub.file_name().and_then(|s| s.to_str()) == Some("node_modules") {
+                        continue;
+                    }
+                    let m = max_mtime_recursive(&sub);
+                    if m > best {
+                        best = m;
+                    }
+                }
+            }
+        }
+    }
+    best
+}
+
+fn ensure_fresh_dashboard_dist(dashboard_dist: &std::path::Path) {
+    let Some(dash_dir) = dashboard_dist.parent() else {
+        return;
+    };
+    if !dash_dir.join("package.json").is_file() {
+        return;
+    }
+    let dist_index = dashboard_dist.join("index.html");
+    let dist_mtime = std::fs::metadata(&dist_index)
+        .and_then(|m| m.modified())
+        .unwrap_or(std::time::UNIX_EPOCH);
+    let mut src_mtime = max_mtime_recursive(&dash_dir.join("src"));
+    for rel in ["index.html", "package.json", "vite.config.ts", "tsconfig.json"] {
+        let m = max_mtime_recursive(&dash_dir.join(rel));
+        if m > src_mtime {
+            src_mtime = m;
+        }
+    }
+    if !dist_index.is_file() || src_mtime > dist_mtime {
+        let npm_bin = if cfg!(windows) { "npm.cmd" } else { "npm" };
+        if !dash_dir.join("node_modules").is_dir() {
+            let _ = std::process::Command::new(npm_bin)
+                .arg("install")
+                .current_dir(dash_dir)
+                .status();
+        }
+        tracing::info!("Rebuilding stale dashboard bundle in {}", dash_dir.display());
+        match std::process::Command::new(npm_bin)
+            .args(["run", "build"])
+            .current_dir(dash_dir)
+            .status()
+        {
+            Ok(st) if st.success() => {
+                tracing::info!("Dashboard bundle updated cleanly.");
+            }
+            Ok(st) => {
+                tracing::warn!("Dashboard npm build exited with {}", st);
+            }
+            Err(e) => {
+                tracing::warn!("Skipping dashboard auto-rebuild (npm unavailable: {})", e);
+            }
+        }
+    }
 }
 
 #[derive(Subcommand)]
@@ -110,6 +181,7 @@ async fn main() -> Result<()> {
             gdrive_folder_id,
             demo_world,
         } => {
+            ensure_fresh_dashboard_dist(&dashboard_dist);
             if let Some(fid) = gdrive_folder_id {
                 std::env::set_var("MYRIAD_GDRIVE_FOLDER_ID", fid);
             }
@@ -147,7 +219,7 @@ async fn main() -> Result<()> {
             engine.set_wire_addr(&format!("127.0.0.1:{}", bound_wire.port()));
             let (bound_http, _) =
                 run_http_server(engine.clone(), &http_addr, Some(dashboard_dist)).await?;
-            tracing::info!("Myriad Brain online — Wire: {} | Dashboard/API: http://{}", bound_wire, bound_http);
+            tracing::info!("Myriad Brain online - Wire: {} | Dashboard/API: http://{}", bound_wire, bound_http);
             tokio::signal::ctrl_c().await?;
         }
         Commands::Bot {

@@ -5,9 +5,11 @@ pub mod codec;
 pub mod container;
 pub mod kinematics;
 pub mod lan;
+pub mod legacy_1710;
 pub mod mock_mc_server;
 pub mod physics;
 pub mod schema;
+pub mod state_registry;
 
 pub use auth::{
     encrypt_rsa_pkcs1_v15, format_mc_sha1_digest, join_mojang_session, minecraft_sha1_hexdigest,

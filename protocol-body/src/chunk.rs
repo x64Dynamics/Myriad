@@ -260,8 +260,8 @@ pub fn decode_1211_chunk_packet(
             traits: block_traits::AIR | block_traits::PASSABLE,
             hardness_millis: 0,
         }];
-        let mut state_to_pal: HashMap<i32, u16> = HashMap::new();
-        state_to_pal.insert(0, 0);
+        let mut state_to_pal: HashMap<i32, (u16, u32)> = HashMap::new();
+        state_to_pal.insert(0, (0, block_traits::AIR | block_traits::PASSABLE));
 
         let mut indices = Vec::with_capacity(4096);
         for (i, &state_id) in block_states.iter().enumerate() {
@@ -272,25 +272,21 @@ pub fn decode_1211_chunk_packet(
             let wy = cy * 16 + ly;
             let wz = cz * 16 + lz;
 
-            let traits = if state_id == 0 {
-                block_traits::AIR | block_traits::PASSABLE
+            let (pal_idx, traits) = if let Some(&cached) = state_to_pal.get(&state_id) {
+                cached
             } else {
-                block_traits::SOLID
-            };
-            grid_updates.push((BlockPos::new(wx, wy, wz), traits));
-
-            let pal_idx = if let Some(&pidx) = state_to_pal.get(&state_id) {
-                pidx
-            } else {
+                let (block_id, resolved_traits, hardness_millis) =
+                    crate::state_registry::lookup_block_1211(state_id);
                 let next = palette.len() as u16;
                 palette.push(PaletteEntry {
-                    block_id: format!("minecraft:state_{state_id}"),
-                    traits,
-                    hardness_millis: if state_id == 0 { 0 } else { 1500 },
+                    block_id,
+                    traits: resolved_traits,
+                    hardness_millis,
                 });
-                state_to_pal.insert(state_id, next);
-                next
+                state_to_pal.insert(state_id, (next, resolved_traits));
+                (next, resolved_traits)
             };
+            grid_updates.push((BlockPos::new(wx, wy, wz), traits));
             indices.push(pal_idx);
         }
 

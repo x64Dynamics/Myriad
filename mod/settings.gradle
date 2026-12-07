@@ -1,7 +1,6 @@
 rootProject.name = 'myriad-mod'
 
 include ':shared'
-include ':versions:1.7.10'
 include ':versions:1.12.2'
 include ':versions:1.16.5'
 include ':versions:1.20.1'
@@ -13,7 +12,6 @@ include ':plugins:paper'
 include ':plugins:folia'
 
 project(':shared').projectDir = file('shared')
-project(':versions:1.7.10').projectDir = file('versions/1.7.10')
 project(':versions:1.12.2').projectDir = file('versions/1.12.2')
 project(':versions:1.16.5').projectDir = file('versions/1.16.5')
 project(':versions:1.20.1').projectDir = file('versions/1.20.1')

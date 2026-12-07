@@ -1,4 +1,5 @@
 rootProject.name = 'myriad'
 
 includeBuild('mod')
+includeBuild('mod/versions/1.7.10')
 includeBuild('mod/versions/1.21.1')

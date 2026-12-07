@@ -11,10 +11,10 @@
   "environment": "*",
   "entrypoints": {
     "main": [
-      "dev.myriad.LoaderAdapter"
+      "com.kyroxova.myriad.LoaderAdapter"
     ],
     "client": [
-      "dev.myriad.ClientAdapter"
+      "com.kyroxova.myriad.ClientAdapter"
     ]
   },
   "mixins": [

@@ -127,8 +127,8 @@ pub fn spawn_executor_loop(engine: Arc<BrainEngine>) -> tokio::task::JoinHandle<
                 engine.step_community_life();
             }
 
-            // 4. Evaluate IdleAutopilot stock/kit checks every ~24 seconds
-            if ticks % 96 == 0 {
+            // 4. Evaluate IdleAutopilot & PolicyNet neural decisions every ~6 seconds
+            if ticks % 24 == 0 {
                 let _ = engine.evaluate_and_dispatch_autopilot();
             }
         }
